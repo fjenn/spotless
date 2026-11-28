@@ -1,3 +1,7 @@
+## Spotless 1.0.4-rc.13 (test build)
+
+- Queue: when you start a playlist or album in the middle, "Show earlier songs" above Now playing lists the songs before the one you picked, and a click plays one.
+
 ## Spotless 1.0.4-rc.12
 
 - Windows and Linux downloads are now on the latest release (Windows installer not code-signed yet).
