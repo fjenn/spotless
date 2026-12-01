@@ -1,3 +1,8 @@
+## Spotless 1.0.4-rc.14
+
+- Downloads: when YouTube limits how much you can download, Spotless now says so and carries on by itself after a pause. It used to show "No internet connection available" and get stuck part-way through a playlist.
+- Queue: when you start a playlist or album in the middle, "Show earlier songs" above Now playing lists the songs before the one you picked, and a click plays one.
+
 ## Spotless 1.0.4-rc.13 (test build)
 
 - Queue: when you start a playlist or album in the middle, "Show earlier songs" above Now playing lists the songs before the one you picked, and a click plays one.
