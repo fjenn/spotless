@@ -29,6 +29,10 @@ const CHUNK: u64 = 4 * 1024 * 1024;
 pub enum JobError {
     /// No network (or YouTube unreachable): don't count it, wait for the network.
     Network(String),
+    /// YouTube answered, but refused us rather than this track (a rate limit, a bot check, or it
+    /// wants an account: `sign_in`). The network is fine and every other track would get the same
+    /// answer, so the track isn't counted as failed and the whole queue rests for a while.
+    Refused { sign_in: bool, error: String },
     /// Stopped on purpose: removed, paused, metered, offline mode.
     Stopped,
     /// This track failed; retry later with backoff.
@@ -39,9 +43,24 @@ impl std::fmt::Display for JobError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             JobError::Network(e) => write!(f, "network: {e}"),
+            JobError::Refused { error, .. } => write!(f, "refused: {error}"),
             JobError::Stopped => write!(f, "stopped"),
             JobError::Failed(e) => write!(f, "{e}"),
         }
+    }
+}
+
+/// What a failed resolve means for the queue. Only "nothing answered" is the network; a refusal
+/// used to be filed there too, which paused the queue as "No internet connection" and then
+/// resumed it 15 s later, when the probe saw that YouTube's homepage still answers (#1).
+pub fn job_error(e: crate::orchestrator::ResolveError) -> JobError {
+    use crate::orchestrator::ResolveError as R;
+    let error = e.to_string();
+    match e {
+        R::Unreachable(_) => JobError::Network(error),
+        R::Refused(_) => JobError::Refused { sign_in: false, error },
+        R::SignInRequired(_) => JobError::Refused { sign_in: true, error },
+        _ => JobError::Failed(error),
     }
 }
 
@@ -148,13 +167,7 @@ async fn resolve(state: &AppState, video_id: &str, fresh: bool) -> Result<Source
         .orchestrator
         .resolve(video_id, false, quality(state), &state.disabled_clients())
         .await
-        .map_err(|e| {
-            if e.affects_every_track() {
-                JobError::Network(e.to_string())
-            } else {
-                JobError::Failed(e.to_string())
-            }
-        })?;
+        .map_err(job_error)?;
     if data.live {
         return Err(JobError::Failed("live broadcasts can't be downloaded".into()));
     }
@@ -195,7 +208,13 @@ pub async fn download(
             None
         }
     };
-    let (file, bytes, src) = fetch_to_file(dir, &stem, src, refresh, CHUNK, progress, stop).await?;
+    let (file, bytes, src) = fetch_to_file(dir, &stem, src, refresh, CHUNK, progress, stop)
+        .await
+        .map_err(|e| match e {
+            // A podcast host's rate limit is that one host's, not a reason to rest the queue.
+            JobError::Refused { error, .. } if !can_refresh => JobError::Failed(error),
+            e => e,
+        })?;
     let art = match song.thumbnail.as_deref() {
         Some(t) => save_art(dir, &stem, t).await,
         None => None,
@@ -211,7 +230,7 @@ pub async fn download(
 
 /// The transfer itself, independent of how the URL was found: bounded `chunk`-sized ranges into
 /// `tracks/<stem>.part` (resumed from its length), `refresh()` once on 403/410 (`None` = can't),
-/// then a length check and the rename. Returns `(relative file, bytes, the source used)`.
+/// a 429 is [`JobError::Refused`], then a length check and the rename. Returns `(relative file, bytes, the source used)`.
 pub async fn fetch_to_file<F, Fut>(
     dir: &Path,
     stem: &str,
@@ -303,6 +322,8 @@ where
                     None => return Err(JobError::Failed(format!("HTTP {status}"))),
                 }
             }
+            // Too many requests: the server is rate limiting us, whatever the track.
+            429 => return Err(JobError::Refused { sign_in: false, error: "HTTP 429".into() }),
             s => return Err(JobError::Failed(format!("HTTP {s}"))),
         }
         if content_type.is_none() {
@@ -416,6 +437,50 @@ mod tests {
         assert_eq!(art_url("https://lh3.g/x=w60-h60-l90-rj"), "https://lh3.g/x=w544-h544-l90-rj");
         assert_eq!(art_url("https://yt3.g/x=s120"), "https://yt3.g/x=s544");
         assert_eq!(art_url("https://i.ytimg.com/vi/a/hq.jpg"), "https://i.ytimg.com/vi/a/hq.jpg");
+    }
+
+    #[test]
+    fn only_no_answer_at_all_is_the_network() {
+        use crate::orchestrator::ResolveError as R;
+        let v = || "abc".to_owned();
+        assert!(matches!(job_error(R::Unreachable(v())), JobError::Network(_)));
+        assert!(matches!(job_error(R::Refused(v())), JobError::Refused { sign_in: false, .. }));
+        assert!(matches!(job_error(R::SignInRequired(v())), JobError::Refused { sign_in: true, .. }));
+        assert!(matches!(job_error(R::AllClientsFailed(v())), JobError::Failed(_)));
+    }
+
+    /// A server that answers every request with `status` and an empty body.
+    async fn serve(status: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/a", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = s.read(&mut buf).await;
+                let _ = s
+                    .write_all(format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").as_bytes())
+                    .await;
+            }
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn a_rate_limited_transfer_is_a_refusal_and_keeps_the_part() {
+        let dir = std::env::temp_dir().join(format!("encore-dl-429-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("tracks")).unwrap();
+        std::fs::write(dir.join("tracks/x.part"), b"half").unwrap();
+        let src = |url| Source { url, headers: HashMap::new(), itag: 251, loudness_db: None };
+        let (p, never) = (|_: u64, _: u64| {}, || false);
+        let r = fetch_to_file(&dir, "x", src(serve("429 Too Many Requests").await), || async { None }, 1024, &p, &never).await;
+        assert!(matches!(r, Err(JobError::Refused { sign_in: false, .. })), "{r:?}");
+        assert_eq!(std::fs::read(dir.join("tracks/x.part")).unwrap(), b"half", "the download resumes from here");
+        // Any other status is still this track's own failure.
+        let r = fetch_to_file(&dir, "x", src(serve("500 Internal Server Error").await), || async { None }, 1024, &p, &never).await;
+        assert!(matches!(r, Err(JobError::Failed(_))), "{r:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Live: fetch a real track the way a download does (bounded ranges into a `.part`), stop it

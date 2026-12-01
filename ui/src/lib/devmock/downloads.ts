@@ -79,7 +79,7 @@ export function downloadHandlers(
 
 	// The fake queue.
 	setInterval(() => {
-		if (net.offline || (net.metered && !net.allowMetered)) return;
+		if (net.offline || net.throttled || (net.metered && !net.allowMetered)) return;
 		const running = [...tracks.values()].filter((t) => t.state === 'downloading');
 		for (const t of [...tracks.values()].filter((t) => t.state === 'queued').slice(0, 3 - running.length)) {
 			t.state = 'downloading';
@@ -112,7 +112,7 @@ export function downloadHandlers(
 	});
 	const setNet = () => {
 		net.offline = net.offlineMode || !net.online;
-		net.paused = net.offline || (net.metered && !net.allowMetered);
+		net.paused = net.offline || !!net.throttled || (net.metered && !net.allowMetered);
 		emit('downloads:network', { ...net });
 	};
 
@@ -129,6 +129,12 @@ export function downloadHandlers(
 		},
 		metered(on: boolean) {
 			net.metered = on;
+			setNet();
+		},
+		/** YouTube limits downloads: the queue rests, the app stays online. */
+		throttle(on: boolean, signIn = false) {
+			net.throttled = on;
+			net.signIn = on && signIn;
 			setNet();
 		}
 	};

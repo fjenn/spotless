@@ -501,7 +501,10 @@ final class AppModel {
             if downloads.offline { homeSerial += 1 }
         case .downloadsProgress(let list):
             downloads.active = Dictionary(list.map { ($0.videoId, $0) }, uniquingKeysWith: { a, _ in a })
-        case .downloadsNetwork(let n): downloads.setNetwork(n)
+        case .downloadsNetwork(let n):
+            // Not "offline": say what it is, once, when the queue stops.
+            if let notice = n.throttleNotice, downloads.snapshot.network.throttleNotice == nil { showToast(notice) }
+            downloads.setNetwork(n)
         case .sleepTimer(let s): settings.sleep = s
         case .smartShuffle(let s): settings.smartShuffle = s
         case .whatsNewChanged(let n): settings.whatsNewCount = n

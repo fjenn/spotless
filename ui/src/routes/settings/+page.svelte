@@ -781,7 +781,7 @@
 			<Row label={`Downloads: ${formatBytes(downloads.bytes)}`}>
 				{#snippet children()}
 					<span class="mt-0.5 block text-xs">
-						{downloads.count} {downloads.count === 1 ? 'song or episode' : 'songs and episodes'}{#if downloads.queued} · {downloads.queued} waiting{#if downloads.network.paused} (paused{downloads.network.offline ? ', offline' : downloads.network.metered && !downloads.network.allowMetered ? ', metered connection' : ''}){/if}{/if}{#if downloads.failed} · {downloads.failed} couldn't download{/if}
+						{downloads.count} {downloads.count === 1 ? 'song or episode' : 'songs and episodes'}{#if downloads.queued} · {downloads.queued} waiting{#if downloads.network.paused} (paused{downloads.network.offline ? ', offline' : downloads.network.throttled ? (downloads.network.signIn ? ', YouTube wants you to sign in' : ', YouTube is limiting downloads') : downloads.network.metered && !downloads.network.allowMetered ? ', metered connection' : ''}){/if}{/if}{#if downloads.failed} · {downloads.failed} couldn't download{/if}
 					</span>
 				{/snippet}
 				{#snippet control()}

@@ -7,6 +7,8 @@
 //! - A durable queue runs [`MAX_PARALLEL`] downloads at a time ([`fetch`]: the player's own
 //!   extraction chain + bounded ranges + `.part` resume), retries with backoff, resumes after a
 //!   restart, and waits while offline, in offline mode, or on a metered network ([`net`]).
+//! - When YouTube refuses us (a rate limit, a bot check) the queue rests ([`Rest`]): longer after
+//!   each refusal in a row, then one track at a time until a download finishes again.
 //! - Downloaded playlists follow their source: Liked Songs and own playlists on every
 //!   `library-changed`, YouTube playlists and albums at launch and every 6 h.
 //! - Playback: `AppState::resolve` asks [`playback_data`] first, so a downloaded track plays its
@@ -64,6 +66,12 @@ pub struct NetState {
     pub metered: bool,
     /// A download just failed with "unreachable" and the probe hasn't seen YouTube since.
     pub unreachable: bool,
+    /// YouTube refused a download (a rate limit, a bot check) and none has finished since.
+    pub refused: bool,
+    /// The queue is resting after that refusal ([`Rest`]).
+    pub resting: bool,
+    /// The refusal was YouTube asking for an account, which waiting doesn't fix.
+    pub sign_in: bool,
     /// Settings › Offline mode.
     pub offline_mode: bool,
     /// Settings › Download using metered connections.
@@ -77,15 +85,60 @@ impl NetState {
     }
     /// May the queue fetch right now?
     pub fn can_download(&self) -> bool {
-        !self.offline() && !self.unreachable && (!self.metered || self.allow_metered)
+        !self.offline() && !self.unreachable && !self.resting && (!self.metered || self.allow_metered)
     }
-    /// How many new downloads to start.
+    /// How many new downloads to start. One at a time after a refusal, until one finishes.
     pub fn free_slots(&self, running: usize) -> usize {
-        if self.can_download() {
-            MAX_PARALLEL.saturating_sub(running)
-        } else {
-            0
+        if !self.can_download() {
+            return 0;
         }
+        let most = if self.refused { 1 } else { MAX_PARALLEL };
+        most.saturating_sub(running)
+    }
+}
+
+/// The rest the queue takes when YouTube refuses us. Asking again at once is what keeps a rate
+/// limit going, so each refusal in a row rests longer, and only a finished download clears the
+/// count. Pure, for tests: the times are passed in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rest {
+    /// Refusals in a row, with no finished download in between.
+    strikes: u32,
+    /// The rest ends at this time (unix seconds); 0 = not resting.
+    until: i64,
+}
+
+impl Rest {
+    /// 1 min, 2 min, 5 min, 10 min, 20 min, then every 30 min.
+    pub fn secs(strikes: u32) -> i64 {
+        const STEPS: [i64; 6] = [60, 120, 300, 600, 1200, 1800];
+        STEPS[(strikes.max(1) as usize - 1).min(STEPS.len() - 1)]
+    }
+    /// YouTube refused a download. False when the queue is already resting: that is the same
+    /// refusal, seen by a download that ran alongside.
+    pub fn refused(&mut self, now: i64) -> bool {
+        if self.until > now {
+            return false;
+        }
+        self.strikes += 1;
+        self.until = now + Self::secs(self.strikes);
+        true
+    }
+    /// Is a rest that was started over?
+    pub fn over(&self, now: i64) -> bool {
+        now >= self.until
+    }
+    /// Seconds of rest left.
+    pub fn left(&self, now: i64) -> i64 {
+        (self.until - now).max(0)
+    }
+    /// A download finished: YouTube is serving us again.
+    pub fn served(&mut self) {
+        *self = Self::default();
+    }
+    /// The user pressed Retry: try now, but the next refusal still rests longer.
+    pub fn skip(&mut self) {
+        self.until = 0;
     }
 }
 
@@ -100,6 +153,7 @@ pub struct Manager {
     index: RwLock<HashMap<String, Entry>>,
     running: Mutex<HashMap<String, Running>>,
     net: Mutex<NetState>,
+    rest: Mutex<Rest>,
     wake: tokio::sync::Notify,
     sync_lock: tokio::sync::Mutex<()>,
 }
@@ -205,6 +259,7 @@ pub fn init(state: Arc<AppState>) {
         index: RwLock::new(HashMap::new()),
         running: Mutex::new(HashMap::new()),
         net: Mutex::new(net),
+        rest: Mutex::new(Rest::default()),
         wake: tokio::sync::Notify::new(),
         sync_lock: tokio::sync::Mutex::new(()),
     });
@@ -254,6 +309,10 @@ pub fn init(state: Arc<AppState>) {
 impl Manager {
     fn net(&self) -> NetState {
         *self.net.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn rest(&self) -> Rest {
+        *self.rest.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn set_net(&self, f: impl FnOnce(&mut NetState)) {
@@ -307,6 +366,9 @@ impl Manager {
             "offlineMode": n.offline_mode,
             "allowMetered": n.allow_metered,
             "paused": !n.can_download(),
+            // Resting because YouTube is limiting us (`signIn`: it asked for an account).
+            "throttled": n.resting,
+            "signIn": n.resting && n.sign_in,
         })
     }
 
@@ -402,6 +464,11 @@ impl Manager {
 
     async fn scheduler(self: Arc<Self>) {
         loop {
+            let now = crate::db::now_secs();
+            if self.net().resting && self.rest().over(now) {
+                tracing::info!("downloads: rest over, trying one track");
+                self.set_net(|n| n.resting = false);
+            }
             let net = self.net();
             let running: HashSet<String> = {
                 let r = self.running.lock().unwrap_or_else(|e| e.into_inner());
@@ -414,7 +481,6 @@ impl Manager {
                 r.keys().cloned().collect()
             };
             let slots = net.free_slots(running.len());
-            let now = crate::db::now_secs();
             let jobs = store::next_jobs(&self.state.db.conn(), now, slots, &running);
             for job in jobs {
                 let cancel = Arc::new(AtomicBool::new(false));
@@ -430,10 +496,14 @@ impl Manager {
                     me.run(job.song, job.attempts, cancel).await
                 }));
             }
-            // Sleep until something changes, or a backed-off track comes due (at most 30 s).
-            let wait = store::next_due(&self.state.db.conn())
-                .map(|due| (due - crate::db::now_secs()).clamp(1, 30) as u64)
-                .unwrap_or(30);
+            // Sleep until something changes, a backed-off track comes due, or a rest ends (at
+            // most 30 s).
+            let now = crate::db::now_secs();
+            let wait = if net.resting {
+                self.rest().left(now).clamp(1, 30) as u64
+            } else {
+                store::next_due(&self.state.db.conn()).map(|due| (due - now).clamp(1, 30) as u64).unwrap_or(30)
+            };
             let _ = tokio::time::timeout(Duration::from_secs(wait), self.wake.notified()).await;
         }
     }
@@ -471,6 +541,14 @@ impl Manager {
                     let me = self.clone();
                     crate::rt::spawn(async move { me.prefetch_lyrics(song).await });
                 }
+                // YouTube served a whole track: back to full speed.
+                if self.net().refused {
+                    self.rest.lock().unwrap_or_else(|e| e.into_inner()).served();
+                    self.set_net(|n| {
+                        n.refused = false;
+                        n.sign_in = false;
+                    });
+                }
             }
             Err(fetch::JobError::Stopped) => {
                 if cancel.load(Ordering::SeqCst) && !store::has_track(&self.state.db.conn(), &id) {
@@ -485,6 +563,23 @@ impl Manager {
                 self.set_net(|n| n.unreachable = true);
                 let me = self.clone();
                 crate::rt::spawn(async move { me.probe_until_back().await });
+            }
+            Err(fetch::JobError::Refused { sign_in, error }) => {
+                // Not this track's fault and not the network's: back in line uncounted, and
+                // the queue rests instead of asking again at once (#1).
+                store::requeue(&self.state.db.conn(), &id);
+                let rest = {
+                    let mut r = self.rest.lock().unwrap_or_else(|e| e.into_inner());
+                    r.refused(now).then(|| r.left(now))
+                };
+                if let Some(secs) = rest {
+                    tracing::warn!(video_id = %id, %error, sign_in, secs, "downloads: YouTube refused, queue rests");
+                    self.set_net(|n| {
+                        n.refused = true;
+                        n.resting = true;
+                        n.sign_in = sign_in;
+                    });
+                }
             }
             Err(fetch::JobError::Failed(e)) => {
                 let gave_up = store::mark_retry(&self.state.db.conn(), &id, &e, now);
@@ -601,7 +696,11 @@ impl Manager {
 
     pub fn retry(&self) {
         store::retry_failed(&self.state.db.conn());
-        self.set_net(|n| n.unreachable = false);
+        self.rest.lock().unwrap_or_else(|e| e.into_inner()).skip();
+        self.set_net(|n| {
+            n.unreachable = false;
+            n.resting = false;
+        });
         self.emit_changed(vec![], vec![]);
         self.wake.notify_one();
     }
@@ -810,6 +909,40 @@ mod tests {
         n.unreachable = false;
         n.online = false;
         assert!(n.offline(), "no network = offline");
+    }
+
+    #[test]
+    fn a_refusal_rests_the_queue_without_calling_it_offline() {
+        let mut n = NetState { online: true, refused: true, resting: true, ..Default::default() };
+        assert!(!n.can_download() && n.free_slots(0) == 0, "resting: nothing starts");
+        assert!(!n.offline() && !n.unreachable, "the network is fine, and the library isn't greyed");
+        n.resting = false;
+        assert_eq!(n.free_slots(0), 1, "after the rest: one track at a time");
+        assert_eq!(n.free_slots(1), 0);
+        n.refused = false;
+        assert_eq!(n.free_slots(0), 3, "a finished download: full speed again");
+    }
+
+    #[test]
+    fn each_refusal_in_a_row_rests_longer_until_a_download_finishes() {
+        assert_eq!([1, 2, 3, 4, 5, 6, 7, 50].map(Rest::secs), [60, 120, 300, 600, 1200, 1800, 1800, 1800]);
+        let mut r = Rest::default();
+        assert!(r.over(0), "not resting to begin with");
+        assert!(r.refused(1000));
+        assert_eq!(r.left(1000), 60);
+        assert!(!r.refused(1005), "a download that ran alongside saw the same refusal");
+        assert_eq!(r.left(1005), 55, "and doesn't make the rest longer");
+        assert!(!r.over(1059) && r.over(1060));
+        assert!(r.refused(1061), "refused again right after the rest");
+        assert_eq!(r.left(1061), 120);
+        r.skip();
+        assert!(r.over(1062), "Retry tries now");
+        assert!(r.refused(1063));
+        assert_eq!(r.left(1063), 300, "but the count stands");
+        r.served();
+        assert!(r.over(1064));
+        assert!(r.refused(2000));
+        assert_eq!(r.left(2000), 60, "a finished download starts the count over");
     }
 
     #[test]

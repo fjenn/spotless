@@ -24,7 +24,7 @@
 	import WarningCircleIcon from 'phosphor-svelte/lib/WarningCircleIcon';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
 	import { uiPrefs } from './prefs.svelte';
-	import { downloads } from '$lib/downloads.svelte'; // stream: parity3
+	import { downloads, throttleNotice } from '$lib/downloads.svelte'; // stream: parity3
 	import { toast } from '$lib/kit/toast';
 	import Welcome from './Welcome.svelte';
 	import PairDialog from './devices/PairDialog.svelte';
@@ -52,6 +52,14 @@
 		if (down && !wasDown)
 			toast("You're offline. Downloads still play.", { duration: 5000 });
 		wasDown = down;
+	});
+
+	// YouTube limiting downloads is not "offline": say what it is, once, when the queue stops.
+	let wasThrottled = false;
+	$effect(() => {
+		const notice = throttleNotice(downloads.network);
+		if (notice && !wasThrottled) toast(notice, { duration: 8000 });
+		wasThrottled = !!notice;
 	});
 
 	// ── playback health ──

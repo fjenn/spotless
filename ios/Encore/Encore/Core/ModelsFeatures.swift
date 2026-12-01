@@ -330,6 +330,17 @@ struct DownloadNetwork: Codable, Hashable {
     var offlineMode: Bool
     var allowMetered: Bool
     var paused: Bool
+    /// Waiting because YouTube is limiting downloads; they continue by themselves.
+    var throttled: Bool?
+    /// ...and what it wants is an account, so waiting won't help.
+    var signIn: Bool?
+
+    /// What to tell the user when the queue stops because YouTube is limiting downloads.
+    var throttleNotice: String? {
+        guard throttled == true else { return nil }
+        return signIn == true ? "YouTube wants you to sign in before it lets you download more."
+                              : "YouTube is limiting downloads right now. They'll continue on their own."
+    }
 }
 
 struct DownloadsSnapshot: Codable {

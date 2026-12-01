@@ -115,6 +115,14 @@ export async function toggleDownload(
 	return 'added';
 }
 
+/** What to tell the user when the queue stops because YouTube is limiting downloads, or null. */
+export function throttleNotice(n: Pick<DownloadNetwork, 'throttled' | 'signIn'>): string | null {
+	if (!n.throttled) return null;
+	return n.signIn
+		? 'YouTube wants you to sign in before it lets you download more.'
+		: "YouTube is limiting downloads right now. They'll continue on their own.";
+}
+
 /** Every failed song goes back in the queue (`downloads_retry`). The backend's
  *  `downloads:changed` event brings the new counts. */
 export async function retryDownloads() {

@@ -1977,8 +1977,12 @@ export interface DownloadNetwork {
 	offline: boolean;
 	offlineMode: boolean;
 	allowMetered: boolean;
-	/** The queue is waiting (offline, metered, YouTube unreachable). */
+	/** The queue is waiting (offline, metered, YouTube unreachable or limiting us). */
 	paused: boolean;
+	/** Waiting because YouTube is limiting downloads; they continue by themselves. */
+	throttled?: boolean;
+	/** ...and what it wants is an account, so waiting won't help. */
+	signIn?: boolean;
 }
 export interface DownloadsSummary {
 	collections: DownloadCollectionStatus[];
