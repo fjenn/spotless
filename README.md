@@ -78,6 +78,15 @@ The installer is not code-signed yet (signing is being set up), so Windows Smart
 "Windows protected your PC": choose **More info**, then **Run anyway**. Check the download against
 `SHA256SUMS` on the same release.
 
+## Install on Android
+
+Early release for Android 8 and later. On the phone, download
+[`Spotless-android.apk`](https://github.com/fjenn/spotless/releases/latest/download/Spotless-android.apk)
+and open it; Android asks once to allow installs from your browser. Smaller per-chip files
+(`-android-arm64.apk` for current phones) are on the
+[latest release](https://github.com/fjenn/spotless/releases/latest). The app checks for updates
+itself and verifies each one against `SHA256SUMS`.
+
 ## What it does
 
 Spotless plays music, podcasts and audiobooks. The Mac app (Tauri + Svelte) and the iPhone app
@@ -244,7 +253,8 @@ live.
 <summary><b>Does it work on Windows, Linux or Android?</b></summary>
 <br>
 Linux: yes, see <a href="#install-on-linux">Install on Linux</a>. Windows: yes, see
-<a href="#install-on-windows">Install on Windows</a> (not code-signed yet). Android is not planned yet.
+<a href="#install-on-windows">Install on Windows</a> (not code-signed yet). Android: yes, see
+<a href="#install-on-android">Install on Android</a>.
 </details>
 
 ## Credits

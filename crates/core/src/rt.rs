@@ -11,12 +11,25 @@ use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
 
 static RT: OnceLock<Runtime> = OnceLock::new();
+static THREAD_START: OnceLock<fn()> = OnceLock::new();
+
+/// Run `f` first thing on every thread the runtime starts (workers and blocking threads). Only
+/// before the runtime's first use. Android attaches each thread to the Java VM here
+/// (`crates/ffi/src/android.rs`).
+pub fn on_thread_start(f: fn()) {
+    let _ = THREAD_START.set(f);
+}
 
 fn runtime() -> &'static Runtime {
     RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .thread_name("encore-core")
+            .on_thread_start(|| {
+                if let Some(f) = THREAD_START.get() {
+                    f()
+                }
+            })
             .build()
             .expect("tokio runtime")
     })

@@ -25,7 +25,7 @@
 
 use std::sync::LazyLock;
 
-#[cfg(all(feature = "romanize-ja", not(target_os = "ios")))]
+#[cfg(all(feature = "romanize-ja", not(any(target_os = "ios", target_os = "android"))))]
 use lindera::{DictionaryKind, DictionaryLoader, Mode, Tokenizer};
 use pinyin::ToPinyin;
 use wana_kana::ConvertJapanese;
@@ -175,7 +175,7 @@ fn chinese(run: &str) -> String {
 /// the installers), paged in only when a Japanese song is shown. Behind the `romanize-ja` feature,
 /// which the iOS build leaves off: without it Japanese lines stay as written, as when the
 /// dictionary fails to load.
-#[cfg(all(feature = "romanize-ja", not(target_os = "ios")))]
+#[cfg(all(feature = "romanize-ja", not(any(target_os = "ios", target_os = "android"))))]
 static TOKENIZER: LazyLock<Option<Tokenizer>> = LazyLock::new(|| {
     DictionaryLoader::load_dictionary_from_kind(DictionaryKind::IPADIC)
         .map(|d| Tokenizer::new(d, None, Mode::Normal))
@@ -183,7 +183,7 @@ static TOKENIZER: LazyLock<Option<Tokenizer>> = LazyLock::new(|| {
         .ok()
 });
 
-#[cfg_attr(not(all(feature = "romanize-ja", not(target_os = "ios"))), allow(dead_code))]
+#[cfg_attr(not(all(feature = "romanize-ja", not(any(target_os = "ios", target_os = "android")))), allow(dead_code))]
 struct Morph {
     surface: String,
     pos: String,
@@ -192,12 +192,12 @@ struct Morph {
     reading: String,
 }
 
-#[cfg(not(all(feature = "romanize-ja", not(target_os = "ios"))))]
+#[cfg(not(all(feature = "romanize-ja", not(any(target_os = "ios", target_os = "android")))))]
 fn japanese_run(run: &str) -> String {
     run.to_owned()
 }
 
-#[cfg(all(feature = "romanize-ja", not(target_os = "ios")))]
+#[cfg(all(feature = "romanize-ja", not(any(target_os = "ios", target_os = "android"))))]
 fn japanese_run(run: &str) -> String {
     let Some(tokenizer) = TOKENIZER.as_ref() else {
         return run.to_owned();
@@ -268,7 +268,7 @@ fn japanese_run(run: &str) -> String {
 
 // ── stream: bench2 ── wana_kana 5 spells the loanword kana letter by letter: フォ "fuo", ティ
 // "tei", ヴ "vo" ("koisuru fuoochun kukkii"). These are read here, the rest is left to it.
-#[cfg_attr(not(all(feature = "romanize-ja", not(target_os = "ios"))), allow(dead_code))]
+#[cfg_attr(not(all(feature = "romanize-ja", not(any(target_os = "ios", target_os = "android")))), allow(dead_code))]
 const EXTENDED: [(&str, &str); 31] = [
     ("ファ", "fa"), ("フィ", "fi"), ("フェ", "fe"), ("フォ", "fo"), ("フュ", "fyu"),
     ("ティ", "ti"), ("ディ", "di"), ("トゥ", "tu"), ("ドゥ", "du"), ("テュ", "tyu"),
@@ -279,7 +279,7 @@ const EXTENDED: [(&str, &str); 31] = [
     ("ヴ", "vu"),
 ];
 
-#[cfg_attr(not(all(feature = "romanize-ja", not(target_os = "ios"))), allow(dead_code))]
+#[cfg_attr(not(all(feature = "romanize-ja", not(any(target_os = "ios", target_os = "android")))), allow(dead_code))]
 fn kana_romaji(word: &str) -> String {
     // Katakana view of the word, to match the table once for both kana.
     let kata: Vec<char> = word

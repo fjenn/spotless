@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Debug builds only: the component gallery over the mock core (android/PORTING.md).
+             adb shell am start -n app.spotlessmusic.android/app.spotless.gallery.GalleryActivity -e page components -->
+        <activity
+            android:name="app.spotless.gallery.GalleryActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|uiMode|smallestScreenSize|density"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize" />
+        <!-- Debug builds only: the media screens (podcasts, audiobooks, stats, speed & pitch) over the mock core. -->
+        <activity
+            android:name="app.spotless.gallery.MediaActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|uiMode|smallestScreenSize|density"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize" />
+        <!-- Debug builds only: the Spotify import screens over the mock core (ImportActivity.kt). -->
+        <activity
+            android:name="app.spotless.gallery.ImportActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|uiMode|smallestScreenSize|density"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize" />
+        <!-- Debug builds only: the shell (tab bar, mini player, Now Playing, queue, lyrics) over the mock core. -->
+        <activity
+            android:name="app.spotless.gallery.ShellActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|uiMode|smallestScreenSize|density"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize" />
+        <!-- Debug builds only: the library screens over the mock core. -->
+        <activity
+            android:name="app.spotless.gallery.LibraryActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|uiMode|smallestScreenSize|density"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize" />
+        <!-- Debug builds only: the entity screens over the mock core. -->
+        <activity
+            android:name="app.spotless.gallery.EntityActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|uiMode|smallestScreenSize|density"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize" />
+        <!-- Debug builds only: the settings screens over the mock core. -->
+        <activity
+            android:name="app.spotless.gallery.SettingsActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|uiMode|smallestScreenSize|density"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize" />
+    </application>
+</manifest>

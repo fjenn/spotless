@@ -32,7 +32,9 @@
 #     secrets it does not have. Our own workflows are kept (everything else in .github/workflows/):
 #     ci.yml (checks), release-mac.yml (signed, notarized Mac releases from the repo's secrets)
 #     and release-ios.yml (TestFlight uploads; it needs ios/Encore/ExportOptions.plist), see
-#     docs/RELEASING.md; a guard below stops the export if one of them is missing. There is no GitHub
+#     docs/RELEASING.md, and android.yml + release-android.yml (the Android APKs, signed from the
+#     repo's secrets; android/RELEASING.md). The whole android/ tree ships; its build outputs,
+#     jniLibs and any keystore are untracked and the scan stops on them. A guard below stops the export if one of them is missing. There is no GitHub
 #     Pages site: the website is opena.tech/spotless, hosted elsewhere.
 #   - crates/core/tests/fixtures/lyrics: the lyrics benchmark's captured provider answers, which
 #     are the full lyrics of 100+ songs (the test that reads them skips when they are absent).
@@ -102,17 +104,20 @@ scan() {
   hits="$(cd "$dir" && find . -path ./.git -prune -o -type f \( -name '*.p8' -o -name '*.p12' \
     -o -name '*.pem' -o -name '*.key' -o -name '*.mobileprovision' -o -name '*.cer' \
     -o -name '.env' -o -name '.env.*' -o -name 'lastfm.keys' -o -name '*.keystore' \
+    -o -name '*.jks' -o -name 'keystore.properties' -o -name 'local.properties' \
     -o -name '.DS_Store' -o -name '*.pyc' -o -name 'CLAUDE.md' \) -print)"
   if [ -n "$hits" ]; then echo "$hits" | sed 's/^/hard  file: /'; bad=1; fi
   hits="$(cd "$dir" && find . -path ./.git -prune -o -type d \( -name .claude -o -name worktrees \
-    -o -name node_modules -o -name target -o -name __pycache__ \) -print)"
+    -o -name node_modules -o -name target -o -name __pycache__ -o -name jniLibs -o -name .gradle \
+    -o -path './android/build' -o -path './android/*/build' \) -print)"
   if [ -n "$hits" ]; then echo "$hits" | sed 's/^/hard  dir: /'; bad=1; fi
 
   # This script is skipped by the content checks: it has to spell the patterns out.
   local g=(grep -r -n -I --exclude-dir=.git --exclude='pnpm-lock.yaml' --exclude='Cargo.lock'
            --exclude='publish-snapshot.sh')
-  # Personal paths. /Users/x, /Users/me, /Users/you are placeholders in tests.
-  hits="$(cd "$dir" && "${g[@]}" -E '/Users/' . | grep -v -E '/Users/(x|me|you)([/"]|$)' || true)"
+  # Personal paths. /Users/x, /Users/me, /Users/you are placeholders in tests; C:/Users/Public is
+  # in Gradle's own wrapper script (android/gradlew).
+  hits="$(cd "$dir" && "${g[@]}" -E '/Users/' . | grep -v -E '/Users/(x|me|you|Public)([/"]|$)' || true)"
   [ -z "$hits" ] || { echo "$hits" | sed 's/^/hard  path: /'; bad=1; }
   # Personal names, worked out at run time so none is written in this (public) file: this Mac's
   # login and full name, git's user.name/email, and one extended regex per line from
@@ -182,7 +187,9 @@ done
 
 # The public repo builds its releases itself; never publish it without the workflows that do that.
 for wf in .github/workflows/release-mac.yml .github/workflows/release-windows.yml .github/workflows/release-ios.yml .github/workflows/ci.yml \
-          ios/Encore/ExportOptions.plist scripts/ci/asc-team-id.rb; do
+          ios/Encore/ExportOptions.plist scripts/ci/asc-team-id.rb \
+          .github/workflows/android.yml .github/workflows/release-android.yml android/app/build.gradle.kts \
+          android/gradlew scripts/build-android-core.sh scripts/ci/android-dist.sh scripts/ci/android-emulator-tests.sh; do
   [ -f "$STAGE/$wf" ] || die "$wf is missing from the export (deleted, or caught by EXCLUDE?)"
 done
 

@@ -15,6 +15,11 @@ libmpv2 = "4"
 libmpv2-sys = "4"
 libc = "0.2"
 
+# The crate's pregenerated bindings assume 64-bit layouts (their size checks fail to compile for
+# 32-bit Android, armeabi-v7a): generate them for the target there.
+[target.'cfg(target_pointer_width = "32")'.dependencies]
+libmpv2-sys = { version = "4", features = ["use-bindgen"] }
+
 [dev-dependencies]
 tempfile = "3"
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }

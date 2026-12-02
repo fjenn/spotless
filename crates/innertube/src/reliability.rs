@@ -436,7 +436,14 @@ pub(crate) fn is_cacheable_read(path: &str) -> bool {
 }
 
 pub(crate) const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
-const CACHE_MAX: usize = 256;
+const CACHE_MAX: usize = if LEAN_CACHE { 32 } else { 256 };
+/// Android: a kept answer is a whole parsed page (several MB as a `Value`), and a fresh install
+/// asks for some sixty of them at once in the background (the mood tiles' art): 800 MB within five
+/// seconds of the first launch, more than a 4 GB phone gives one process (the app died there with
+/// Scudo's "internal map failure: Out of memory"). So on Android background answers aren't kept
+/// (nobody asks for those twice: what was wanted from them is saved by the caller), expired ones
+/// go whenever one is added, and far fewer are held. In-flight dedupe is the same everywhere.
+const LEAN_CACHE: bool = cfg!(target_os = "android");
 
 type Shared = Option<Arc<serde_json::Value>>;
 
@@ -472,9 +479,9 @@ pub(crate) struct Leader {
 impl Leader {
     pub(crate) fn finish(self, value: &serde_json::Value) {
         let v = Arc::new(value.clone());
-        if self.keep {
+        if self.keep && !(LEAN_CACHE && matches!(current_priority(), Priority::Background)) {
             let mut done = self.cache.done.lock().unwrap();
-            if done.len() >= CACHE_MAX {
+            if done.len() >= CACHE_MAX || LEAN_CACHE {
                 let now = Instant::now();
                 done.retain(|_, (at, _)| now.duration_since(*at) < CACHE_TTL);
                 if done.len() >= CACHE_MAX {

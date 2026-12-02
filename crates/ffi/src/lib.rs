@@ -24,6 +24,8 @@ use innertube::SongItem;
 uniffi::setup_scaffolding!();
 
 mod account; // stream ios-p2: the optional YouTube account
+#[cfg(target_os = "android")]
+mod android; // JNI glue: the JavaVM for mpv, the video Surface, the network status
 mod invoke;
 mod video;
 #[cfg(test)]
@@ -75,12 +77,18 @@ struct ForeignSecrets(Arc<dyn SecretStore>);
 
 impl encore_core::secrets::Store for ForeignSecrets {
     fn get(&self, name: &str) -> Result<Option<String>, String> {
+        #[cfg(target_os = "android")]
+        android::attach_thread();
         self.0.get(name.to_owned()).map_err(|e| e.to_string())
     }
     fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        #[cfg(target_os = "android")]
+        android::attach_thread();
         self.0.set(name.to_owned(), value.to_owned()).map_err(|e| e.to_string())
     }
     fn delete(&self, name: &str) -> Result<(), String> {
+        #[cfg(target_os = "android")]
+        android::attach_thread();
         self.0.delete(name.to_owned()).map_err(|e| e.to_string())
     }
 }
@@ -150,6 +158,9 @@ struct FfiHost {
 
 impl Host for FfiHost {
     fn emit_json(&self, event: &str, json: String) {
+        // Events come from any thread (mpv's event loop, timers): see `android::attach_thread`.
+        #[cfg(target_os = "android")]
+        android::attach_thread();
         self.listener.on_event(event.to_owned(), json);
     }
     fn data_dir(&self) -> PathBuf {
@@ -167,8 +178,20 @@ impl Host for FfiHost {
         Some(Box::new(ForeignSecrets(s)))
     }
     /// The cipher runs in-process in JavaScriptCore (S3), never in a WKWebView.
+    #[cfg(not(target_os = "android"))]
     fn js_engine(&self) -> Option<Arc<dyn JsEngine>> {
         Some(Arc::new(InProcEngine::jsc()))
+    }
+    /// Android: in-process too, in QuickJS (`encore-core`'s `quickjs` feature).
+    #[cfg(target_os = "android")]
+    fn js_engine(&self) -> Option<Arc<dyn JsEngine>> {
+        Some(Arc::new(InProcEngine::quickjs()))
+    }
+    /// Android has no monitor in the core: Kotlin watches `ConnectivityManager` and reports
+    /// through `EncoreCore::network_changed` (android.rs).
+    #[cfg(target_os = "android")]
+    fn start_network_monitor(&self, cb: Box<dyn Fn(bool, bool) + Send + Sync>) -> bool {
+        android::start_network_monitor(cb)
     }
 }
 
@@ -181,6 +204,8 @@ fn off_main(what: &'static str, f: impl FnOnce() + Send + 'static) {
     let tx = TX.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<Job>();
         let _ = std::thread::Builder::new().name("player-ctl".into()).spawn(move || {
+            #[cfg(target_os = "android")]
+            android::attach_thread();
             for (what, job) in rx {
                 let t0 = std::time::Instant::now();
                 job();
@@ -237,6 +262,13 @@ impl EncoreCore {
         listener: Arc<dyn EventListener>,
         secrets: Option<Arc<dyn SecretStore>>,
     ) -> R<Arc<Self>> {
+        // Android has no writable system temp dir (`std::env::temp_dir()` is `/data/local/tmp`,
+        // closed to apps): the player's filter probe and the imports write theirs here instead.
+        #[cfg(target_os = "android")]
+        if std::env::var_os("TMPDIR").is_none() {
+            let _ = std::fs::create_dir_all(&config.cache_dir);
+            std::env::set_var("TMPDIR", &config.cache_dir);
+        }
         init_logging(Path::new(&config.cache_dir));
         let host = Arc::new(FfiHost {
             listener,
@@ -249,6 +281,8 @@ impl EncoreCore {
         let _guard = _rt.enter();
         let booted =
             encore_core::boot::start_core(host).map_err(|e| CoreError::Failed(e.to_string()))?;
+        #[cfg(target_os = "android")]
+        android::core_started(&booted.state, &booted.cipher);
         Ok(Arc::new(EncoreCore { state: booted.state.clone() }))
     }
 
@@ -549,8 +583,14 @@ fn init_logging(dir: &Path) {
     let file_layer = file.map(|f| {
         tracing_subscriber::fmt::layer().with_ansi(false).with_writer(f).with_filter(filter())
     });
-    let _ = tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer().with_ansi(false).with_filter(filter()))
-        .with(file_layer)
-        .try_init();
+    // Android has no stderr anyone reads: the console copy goes to logcat (tag `SpotlessCore`).
+    #[cfg(target_os = "android")]
+    let console = tracing_subscriber::fmt::layer()
+        .with_ansi(false)
+        .without_time()
+        .with_writer(android::Logcat::default)
+        .with_filter(filter());
+    #[cfg(not(target_os = "android"))]
+    let console = tracing_subscriber::fmt::layer().with_ansi(false).with_filter(filter());
+    let _ = tracing_subscriber::registry().with(console).with(file_layer).try_init();
 }

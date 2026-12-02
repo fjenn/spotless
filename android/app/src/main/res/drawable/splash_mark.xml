@@ -1,0 +1,11 @@
+<!-- The system splash (Android 12+) shows the same picture as the app's launch cover and the iOS
+     launch screen: the 120 dp accent disc with the note on the launch colour. The splash icon's box
+     is 288 dp; the master mark (disc r40 in a 100 box) is scaled 1.5 so the disc is 120 dp. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp" android:height="288dp"
+    android:viewportWidth="288" android:viewportHeight="288">
+    <group android:translateX="69" android:translateY="69" android:scaleX="1.5" android:scaleY="1.5">
+        <path android:fillColor="#FFFF2D7A" android:pathData="M50,50m-40,0a40,40 0 1,0 80,0a40,40 0 1,0 -80,0" />
+        <path android:fillColor="#FF000000" android:pathData="M43.70 62.08A9.520 6.944 -22.0 0 1 37.48 72.09A9.520 6.944 -22.0 0 1 26.05 69.22A9.520 6.944 -22.0 0 1 32.27 59.21A9.520 6.944 -22.0 0 1 43.70 62.08ZM66.66 55.92A9.520 6.944 -22.0 0 1 60.44 65.93A9.520 6.944 -22.0 0 1 49.01 63.06A9.520 6.944 -22.0 0 1 55.23 53.05A9.520 6.944 -22.0 0 1 66.66 55.92ZM39.71 32.61L44.08 32.61L44.08 64.05L39.71 64.72ZM62.67 26.45L67.04 26.45L67.04 57.89L62.67 58.56ZM39.71 28.13L67.04 20.80L67.04 29.76L39.71 37.09Z" />
+    </group>
+</vector>

@@ -110,7 +110,7 @@ const HINT_AGAIN: Duration = Duration::from_secs(10 * 60);
 /// touch-down, which scrolling a list produces constantly, and each one costs two `/player` calls
 /// (WEB_REMIX + VISIONOS) and two stream ranges. YouTube Music itself asks for `/player` only on
 /// play, so a session that hints a dozen tracks a minute does not look like one person listening.
-const HINTS_PER_MINUTE: usize = if cfg!(target_os = "ios") { 4 } else { 12 };
+const HINTS_PER_MINUTE: usize = if cfg!(any(target_os = "ios", target_os = "android")) { 4 } else { 12 };
 
 #[derive(Default)]
 pub struct Hints {

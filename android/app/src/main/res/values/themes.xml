@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark only, like iOS (UIUserInterfaceStyle = Dark). No Material theme: every pixel is Compose. -->
+    <color name="launch_background">#121212</color>
+    <color name="accent">#FF2D7A</color>
+    <!-- The icon's black tile (assets/brand/spotless.svg #bg). -->
+    <color name="icon_background">#000000</color>
+    <style name="Theme.Spotless" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/launch_background</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

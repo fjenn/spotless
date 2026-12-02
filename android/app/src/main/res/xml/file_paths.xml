@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the app may hand to other apps through its FileProvider: exports (Settings: Export
+     library, Export OPML), written under cache/exports or the core's export dir, and the app's own
+     update, downloaded and checksum-verified in cache/updates, to the system's installer. -->
+<paths>
+    <cache-path name="exports" path="exports/" />
+    <cache-path name="updates" path="updates/" />
+    <external-files-path name="documents" path="Documents/" />
+</paths>

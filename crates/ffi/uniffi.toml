@@ -1,0 +1,5 @@
+# Kotlin bindings for the Android library module (android/core, scripts/build-android-core.sh).
+# Swift takes its defaults: nothing here applies to ios/EncoreCore.
+[bindings.kotlin]
+package_name = "app.spotless.core.ffi"
+cdylib_name = "encore_ffi"

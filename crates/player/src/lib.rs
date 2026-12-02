@@ -370,6 +370,21 @@ fn new_mpv(cache_dir: &str) -> Result<Mpv, Error> {
     if let Err(e) = mpv.set_property("ytdl", "no") {
         tracing::debug!(error = %e, "mpv has no ytdl option (built without Lua)");
     }
+    // Android: mpv-android's libmpv has no CA store of its own (the mpv-android app ships a
+    // cacert.pem and points `tls-ca-file` at it). Without one every https URL mpv opens itself
+    // fails with "TLS certificate verification failed": podcast and audiobook enclosures (songs
+    // come through the local proxy over plain http). The app writes the system's trusted roots to
+    // a file and names it in SPOTLESS_CA_FILE before the core starts (RealCoreClient.kt).
+    #[cfg(target_os = "android")]
+    if let Some(ca) = std::env::var_os("SPOTLESS_CA_FILE").and_then(|p| p.into_string().ok()) {
+        if std::path::Path::new(&ca).is_file() {
+            if let Err(e) = mpv.set_property("tls-ca-file", ca.as_str()) {
+                tracing::warn!(error = %e, "mpv refused tls-ca-file");
+            }
+        } else {
+            tracing::warn!(ca, "SPOTLESS_CA_FILE names no file: https URLs opened by mpv will fail");
+        }
+    }
     // What the system mixer calls the stream. mpv's own names are "mpv" and `<media title> - mpv`,
     // and the media title of a proxied stream is the last segment of its loopback URL, so KDE's
     // mixer listed "e09087d13ce71f6d - mpv" (issue #409).
@@ -1544,9 +1559,10 @@ fn choose_afir_normalization(
 
 /// stream: ios-eq. What a filter probe decodes. On iOS a WAV in the temp directory, not
 /// `av://lavfi:anullsrc`: MPVKit's FFmpeg is built without libavdevice's lavfi input, so that
-/// source never opens there and every probe would read as "missing".
+/// source never opens there and every probe would read as "missing". Android's FFmpeg
+/// (mpv-android's build, `--disable-devices`) has no lavfi input either.
 fn probe_source() -> &'static str {
-    if cfg!(target_os = "ios") {
+    if cfg!(any(target_os = "ios", target_os = "android")) {
         probe_wav()
     } else {
         "av://lavfi:anullsrc=r=48000:cl=stereo"

@@ -1,0 +1,101 @@
+# Builds the signed Android APKs from the same source and version as the Mac app and attaches them
+# to that tag's GitHub Release, next to the DMG:
+#   Spotless-android.apk                      stable name (the universal APK), what the website links to
+#   Spotless-<version>-android-arm64.apk      arm64-v8a: every current phone
+#   Spotless-<version>-android-armv7.apk      armeabi-v7a: old 32-bit phones
+#   Spotless-<version>-android-x86_64.apk     emulators, Chromebooks
+#   Spotless-<version>-android-universal.apk  all three
+# and rewrites the release's SHA256SUMS so it lists them (as release-checksums.yml does).
+#
+# Start it by pushing a tag (v*, together with release-mac.yml), or from the Actions tab:
+# Release Android > Run workflow, with the tag of an existing release.
+#
+# The release itself is created by release-mac.yml, which notarizes for a while; the build here
+# (android.yml's build job: all three ABIs, unit tests, signature / ABI / size checks) runs in
+# parallel and then waits for that release before attaching to it. The emulator tests are not
+# part of a release: run Android > Run workflow on the commit first.
+#
+# Secrets (android/RELEASING.md): ANDROID_KEYSTORE (base64 of the release .jks),
+# ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD. Without them the run fails:
+# a release is never signed with another key, since Android refuses such an update.
+name: Release Android
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach to, e.g. v1.0.5 (must match the app version)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-android-${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/android.yml
+    with:
+      tag: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+      emulator: false
+      require_signing: true
+    secrets: inherit
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    env:
+      TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+      VERSION: ${{ needs.build.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Spotless-android-apks
+          path: dist
+
+      # Waits for release-mac.yml to publish the release (latest.json is its last asset).
+      - name: Attach to the release
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 160); do
+            if gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx latest.json; then break; fi
+            [ "$i" -lt 160 ] || { echo "::error::release $TAG with latest.json never appeared"; exit 1; }
+            echo "waiting for the $TAG release (release-mac.yml)… ($i)"; sleep 60
+          done
+          ls -la dist
+          gh release upload "$TAG" --clobber \
+            "dist/Spotless-android.apk" \
+            "dist/Spotless-$VERSION-android-arm64.apk" \
+            "dist/Spotless-$VERSION-android-armv7.apk" \
+            "dist/Spotless-$VERSION-android-x86_64.apk" \
+            "dist/Spotless-$VERSION-android-universal.apk"
+          echo "### Spotless $VERSION for Android attached to $TAG" >> "$GITHUB_STEP_SUMMARY"
+
+      # The same list release-checksums.yml writes after the Linux and Windows jobs (GitHub's own
+      # digests of every asset), written again here in case this job is the last to attach.
+      - name: SHA256SUMS
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            gh api "repos/$GH_REPO/releases/tags/$TAG" \
+              --jq '.assets[] | select(.name != "latest.json" and .name != "SHA256SUMS" and (.digest // "") != "") | "\(.digest | ltrimstr("sha256:"))  \(.name)"' \
+              | sort -k2 > SHA256SUMS
+            [ "$(grep -c -- '-android' SHA256SUMS)" -ge 5 ] && break
+            [ "$attempt" -lt 5 ] || { echo "::error::the Android assets have no digests on $TAG"; exit 1; }
+            sleep 10
+          done
+          # What was uploaded is what was built.
+          (cd dist && grep -- '-android' ../SHA256SUMS | sha256sum -c -)
+          cat SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --clobber
+          echo "SHA256SUMS on $TAG: $(wc -l < SHA256SUMS) files" >> "$GITHUB_STEP_SUMMARY"

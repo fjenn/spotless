@@ -228,6 +228,25 @@ pub(crate) fn embed(mpv: &libmpv2::Mpv, wid: i64) -> Result<(), Error> {
         mpv.set_property("gpu-context", "moltenvk")?;
         let _ = mpv.set_property("hwdec", "videotoolbox");
     }
+    // Android: `wid` is a JNI global ref to an `android.view.Surface`, drawn into through EGL
+    // (`gpu-context=android`), with MediaCodec decoding. `vo=gpu` is what mpv-android ships as
+    // its default; the output is taken down again in [`Player::clear_video_window`].
+    #[cfg(target_os = "android")]
+    {
+        mpv.set_property("gpu-context", "android")?;
+        let _ = mpv.set_property("opengl-es", "yes");
+        let _ = mpv.set_property("hwdec", PIP_OFF_HWDEC);
+        // Downscaling by more than 2x (the mini player's box, Picture in Picture) with mpv's
+        // default filter drew a black picture on the emulator's GLES; bilinear is also what
+        // mpv-android runs phones on (its `profile=fast`).
+        let _ = mpv.set_property("dscale", "bilinear");
+        // Upscaling too (the full-screen video: 720p onto a 1080p or larger screen): mpv's default
+        // upscaler drew a black picture on the emulator's GLES as well; `profile=fast` again.
+        let _ = mpv.set_property("scale", "bilinear");
+        let _ = mpv.set_property("cscale", "bilinear");
+        mpv.set_property("vo", "gpu")?;
+    }
+    #[cfg(not(target_os = "android"))]
     mpv.set_property("vo", "gpu-next,gpu")?;
     let _ = mpv.set_property("video-timing-offset", 0.05);
     Ok(())
@@ -310,8 +329,44 @@ impl Player {
 
 #[cfg(target_os = "ios")]
 const PIP_OFF_HWDEC: &str = "videotoolbox";
-#[cfg(not(target_os = "ios"))]
+#[cfg(target_os = "android")]
+const PIP_OFF_HWDEC: &str = "mediacodec,mediacodec-copy";
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 const PIP_OFF_HWDEC: &str = "auto-safe";
+
+/// Android: a `Surface` dies with its view (the activity went to the background, the screen
+/// rotated), unlike the iOS layer, which lives as long as the process.
+#[cfg(target_os = "android")]
+impl Player {
+    /// The surface handed to [`Player::set_video_window`] is about to be destroyed: close every
+    /// deck's video output and forget the window. The sound plays on. The caller frees the
+    /// surface only after this returns.
+    pub fn clear_video_window(&self) {
+        self.decks.wid.store(0, Ordering::SeqCst);
+        for deck in 0..2 {
+            if let Some(m) = self.decks.mpv(deck) {
+                let _ = m.set_property("vo", "null");
+                let _ = m.set_property("force-window", "no");
+                let _ = m.set_property("wid", 0_i64);
+            }
+        }
+    }
+
+    /// After [`Player::set_video_window`] with a new surface: bring the picture back up if it is
+    /// meant to be visible (`vid` and `force-window` follow the visibility, see [`apply_vid`]).
+    pub fn refresh_video_window(&self) {
+        apply_vid(&self.decks);
+    }
+
+    /// The surface's size in pixels (mpv's `android-surface-size`), on every size change.
+    pub fn set_video_surface_size(&self, width: i32, height: i32) {
+        for deck in 0..2 {
+            if let Some(m) = self.decks.mpv(deck) {
+                let _ = m.set_property("android-surface-size", format!("{width}x{height}"));
+            }
+        }
+    }
+}
 
 /// `screenshot-raw video` as top-down, opaque BGRA, shrunk by [`shrink_bgra`].
 fn screenshot_bgra(mpv: &libmpv2::Mpv, max_width: usize) -> Option<(usize, usize, Vec<u8>)> {

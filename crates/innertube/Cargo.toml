@@ -19,8 +19,9 @@ futures-util = { workspace = true }
 rustypipe = { version = "0.11", default-features = false, features = ["rustls-tls-webpki-roots"] }
 
 # rustypipe embeds QuickJS (rquickjs), which ships pregenerated bindings for desktop targets only.
-# On iOS the bindings are generated at build time (libclang from Xcode).
-[target.'cfg(target_os = "ios")'.dependencies]
+# On iOS and Android the bindings are generated at build time (libclang from Xcode; for Android
+# scripts/build-android-core.sh points bindgen at the NDK sysroot).
+[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
 rquickjs = { version = "0.9", default-features = false, features = ["bindgen"] }
 
 [dev-dependencies]

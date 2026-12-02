@@ -1,0 +1,281 @@
+# Builds and tests the Android app (android/: the shared Rust core + the Kotlin/Compose app) on
+# Linux, where all three ABIs build; a Mac only ever builds arm64.
+#
+#   build     the Rust core for arm64-v8a, armeabi-v7a and x86_64 in release
+#             (scripts/build-android-core.sh --all --release), the app's release APKs (one per ABI
+#             plus a universal one; signed with the release key when its secrets are set, else
+#             debug-signed), the debug APKs, the JVM unit tests, then the checks in
+#             scripts/ci/android-dist.sh (signature, ABIs, 16 KB alignment, size).
+#   emulator  on x86_64 emulators with KVM (a current API level and one near minSdk), live and
+#             unmocked: the core's instrumented test and scripts/verify-android-playback.sh
+#             (scripts/ci/android-emulator-tests.sh). Logcat, the core's log, encore.log, screenshots
+#             and the test reports are kept as artifacts, pass or fail.
+#
+# Start it from the Actions tab (Android > Run workflow) or by pushing a branch named ci/android….
+# release-android.yml calls the build job for a release (android/RELEASING.md).
+#
+# Secrets (all optional here; required for a release): ANDROID_KEYSTORE (base64 of the .jks),
+# ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD.
+name: Android
+
+on:
+  push:
+    branches: ["ci/android**"]
+  workflow_dispatch:
+    inputs:
+      emulator:
+        description: "Run the emulator tests"
+        required: false
+        default: true
+        type: boolean
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag to build (v<version>); the build fails if it does not match the app version"
+        required: false
+        default: ""
+        type: string
+      emulator:
+        required: false
+        default: true
+        type: boolean
+      require_signing:
+        description: "Fail unless the APKs are signed with the release key"
+        required: false
+        default: false
+        type: boolean
+    outputs:
+      version:
+        description: "The app version that was built"
+        value: ${{ jobs.build.outputs.version }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ inputs.tag || github.ref_name }}
+  # A newer push to a ci/android branch replaces the run; a release build is never cancelled.
+  cancel-in-progress: ${{ inputs.tag == '' && github.event_name == 'push' }}
+
+env:
+  # The NDK the core is built with (android/core/README.md).
+  NDK_VERSION: 28.2.13676358
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+          persist-credentials: false
+
+      # The version every platform is released under; Gradle reads the same file
+      # (android/app/build.gradle.kts) for versionName and versionCode.
+      - name: Resolve tag and version
+        id: version
+        run: |
+          set -euo pipefail
+          VERSION="$(jq -r .version src-tauri/tauri.conf.json)"
+          if [ -n "$TAG" ] && [ "v$VERSION" != "$TAG" ]; then
+            echo "::error::Tag $TAG does not match the app version $VERSION"; exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "building Spotless $VERSION for Android${TAG:+ (release $TAG)}"
+
+      # Three release target dirs with LTO need more than the runner's free 14 GB.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL || true
+          df -h / | tail -1
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: NDK
+        run: |
+          set -euo pipefail
+          ndk="$ANDROID_HOME/ndk/$NDK_VERSION"
+          [ -d "$ndk" ] || (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" >/dev/null
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          # rquickjs generates its bindings with libclang: the NDK's own, else the system's.
+          if ! ls "$ndk"/toolchains/llvm/prebuilt/linux-x86_64/lib/libclang.so* >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends libclang-dev
+            echo "LIBCLANG_PATH=$(dirname "$(find /usr/lib -name 'libclang.so*' | head -1)")" >> "$GITHUB_ENV"
+          fi
+
+      - name: Rust targets
+        run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: android
+          workspaces: ". -> target/android"
+          cache-on-failure: true
+
+      # libmpv + FFmpeg per ABI (mpv-android's release, pinned by tag and checksum in the script).
+      - name: Cache libmpv
+        uses: actions/cache@v4
+        with:
+          path: |
+            android/core/src/main/jniLibs
+            !android/core/src/main/jniLibs/*/libencore_ffi.so
+          key: android-libmpv-${{ hashFiles('scripts/build-android-core.sh') }}
+
+      - name: Build the Rust core (arm64-v8a, armeabi-v7a, x86_64; release)
+        run: |
+          set -euo pipefail
+          scripts/build-android-core.sh --all --release
+          ls -la android/core/src/main/jniLibs/*/
+          # The committed Kotlin bindings must be the ones this source generates.
+          git diff --stat --exit-code -- android/core/src/main/kotlin \
+            || echo "::warning::encore_ffi.kt differs from the committed bindings: run scripts/build-android-core.sh and commit it"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build the APKs (release + debug; per ABI and universal)
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE:-}" ]; then
+            export ANDROID_KEYSTORE_FILE="$RUNNER_TEMP/spotless-release.jks"
+            printf '%s' "$ANDROID_KEYSTORE" | base64 -d > "$ANDROID_KEYSTORE_FILE"
+            trap 'rm -f "$ANDROID_KEYSTORE_FILE"' EXIT
+            echo "signing the release APKs with the release key"
+          elif [ "${{ inputs.require_signing }}" = true ]; then
+            echo "::error::the ANDROID_KEYSTORE secrets are not set (android/RELEASING.md)"; exit 1
+          else
+            echo "::warning::no ANDROID_KEYSTORE secret: the release APKs are debug-signed (not for publishing)"
+          fi
+          ./gradlew :app:assembleRelease :app:assembleDebug -PabiSplits=true --no-configuration-cache --stacktrace
+          ls -la app/build/outputs/apk/*/
+
+      - name: Check and name the release APKs
+        env:
+          REQUIRE_RELEASE_KEY: ${{ inputs.require_signing && 'true' || 'false' }}
+        run: scripts/ci/android-dist.sh "$VERSION" "$RUNNER_TEMP/dist"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Spotless-android-apks
+          path: ${{ runner.temp }}/dist/
+          retention-days: 7
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Spotless-android-debug-apks
+          path: |
+            android/app/build/outputs/apk/debug/app-x86_64-debug.apk
+            android/app/build/outputs/apk/debug/app-universal-debug.apk
+          retention-days: 7
+          if-no-files-found: error
+
+      # For the emulator job's instrumented test, which builds android/core against them.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-jnilibs-x86_64
+          path: android/core/src/main/jniLibs/x86_64/
+          retention-days: 1
+          if-no-files-found: error
+
+      # After the uploads, so a failing test still leaves the APKs to look at.
+      - name: JVM unit tests
+        working-directory: android
+        run: ./gradlew :app:testDebugUnitTest --no-configuration-cache --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: android-build-reports
+          path: |
+            android/app/build/reports/
+            android/app/build/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  emulator:
+    needs: build
+    # A push has no inputs: it always runs them.
+    if: github.event_name == 'push' && inputs.tag == '' || inputs.emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Current Android: everything must pass.
+          - api: 35
+            playback_required: true
+          # minSdk. The core test must pass; the playback script drives the system UI (recents,
+          # notification shade), which it has only ever met on a current Android, so it warns here.
+          - api: 26
+            playback_required: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-jnilibs-x86_64
+          path: android/core/src/main/jniLibs/x86_64
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Spotless-android-debug-apks
+          path: ${{ runner.temp }}/apks
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Emulator tests (API ${{ matrix.api }}, x86_64)
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ANDROID_SERIAL: emulator-5554
+          ANDROID_APK: ${{ runner.temp }}/apks/app-x86_64-debug.apk
+          OUT: ${{ runner.temp }}/android-test-out
+          PLAYBACK_REQUIRED: ${{ matrix.playback_required }}
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disk-size: 6G
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: bash scripts/ci/android-emulator-tests.sh
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-emulator-api${{ matrix.api }}
+          path: ${{ runner.temp }}/android-test-out/
+          retention-days: 7
+          if-no-files-found: warn

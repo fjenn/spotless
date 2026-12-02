@@ -16,7 +16,8 @@ default = ["botguard", "romanize-ja"]
 botguard = ["dep:rustypipe-botguard"]
 # Japanese lyrics romanization. lindera embeds IPADIC (~45 MB in the binary); never on iOS.
 romanize-ja = ["dep:lindera"]
-# The cipher in QuickJS (js/quickjs.rs), the portable in-process engine. iOS uses JavaScriptCore.
+# The cipher in QuickJS (js/quickjs.rs), the portable in-process engine. iOS uses JavaScriptCore;
+# Android uses this (crates/ffi turns it on for `target_os = "android"`).
 quickjs = ["dep:rquickjs"]
 
 [dependencies]
@@ -71,7 +72,8 @@ rquickjs = { version = "0.9", optional = true }
 
 # Desktop-only heavyweights, behind the features above. Target-gated as well, so a plain
 # `cargo build -p encore-core --target aarch64-apple-ios-sim` (default features) leaves them out.
-[target.'cfg(not(target_os = "ios"))'.dependencies]
+# Android is a phone too: no V8 prebuilt, no 45 MB dictionary.
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 # BotGuard runs under deno_core + JSDOM, NOT in a hidden webview. Every token a real browser engine
 # mints is rejected by googlevideo; a minimal-DOM runtime is the only one that produces an accepted
 # one. Measured in `progress/active/webremix-stream-403.md`. This pulls in V8.
@@ -82,7 +84,8 @@ lindera = { version = "=0.30.0", default-features = false, features = ["ipadic"]
 
 # Device sync's LAN discovery (`_spotless-sync._tcp`). Not on iOS: raw multicast there needs an
 # entitlement, so the iPhone browses with Bonjour in Swift and hands the address to the core.
-[target.'cfg(not(target_os = "ios"))'.dependencies.mdns-sd]
+# Android does the same with NsdManager in Kotlin (multicast there needs a Wi-Fi MulticastLock).
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies.mdns-sd]
 version = "0.13"
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -3,7 +3,7 @@ name = "encore-ffi"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "UniFFI surface of encore-core for the iOS app (Swift bindings: ios/EncoreCore)"
+description = "UniFFI surface of encore-core for the iOS app (Swift bindings: ios/EncoreCore) and the Android app (Kotlin bindings: android/core)"
 
 [lib]
 name = "encore_ffi"
@@ -23,3 +23,10 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uniffi = "0.29.5"
+
+# Android (scripts/build-android-core.sh → android/core): the cipher runs in QuickJS (no
+# JavaScriptCore there), and the video surface and the JavaVM mpv's AudioTrack output needs come
+# in through JNI (src/android.rs).
+[target.'cfg(target_os = "android")'.dependencies]
+encore-core = { path = "../core", features = ["quickjs"] }
+jni = "0.21"
