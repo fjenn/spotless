@@ -1,5 +1,6 @@
 ## Spotless 1.0.4-rc.14
 
+- New: Spotless for Android (Android 8 and later). Same app as on iPhone. Download `Spotless-android.apk`, open it and allow the install; it updates itself from then on. First Android release.
 - Downloads: when YouTube limits how much you can download, Spotless now says so and carries on by itself after a pause. It used to show "No internet connection available" and get stuck part-way through a playlist.
 - Queue: when you start a playlist or album in the middle, "Show earlier songs" above Now playing lists the songs before the one you picked, and a click plays one.
 
