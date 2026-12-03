@@ -447,15 +447,13 @@ fun PlaylistView(id: String) {
     val isOwn = page?.owned == true && !isLiked && !isMfy
 
     /** The rows in the chosen order; this is also the order Play and a row tap play in. */
-    val ordered: List<SongItem> = remember(page?.items, sort, addedAt, isLiked) {
-        val items = page?.items ?: emptyList()
-        when (sort) {
-            PlaylistViewSort.custom -> items
-            // Liked Songs comes newest first; elsewhere wait for the added-at times.
-            PlaylistViewSort.recentlyAdded -> if (isLiked) items else addedAt?.let { sort.apply(items, addedAt = it) } ?: items
-            else -> sort.apply(items)
-        }
+    fun orderedOf(items: List<SongItem>): List<SongItem> = when (sort) {
+        PlaylistViewSort.custom -> items
+        // Liked Songs comes newest first; elsewhere wait for the added-at times.
+        PlaylistViewSort.recentlyAdded -> if (isLiked) items else addedAt?.let { sort.apply(items, addedAt = it) } ?: items
+        else -> sort.apply(items)
     }
+    val ordered: List<SongItem> = remember(page?.items, sort, addedAt, isLiked) { orderedOf(page?.items ?: emptyList()) }
 
     /** Enhance and chips: own playlists and Liked Songs (chips: Liked Songs only). */
     val canEnhance = isOwn || isLiked
@@ -581,7 +579,11 @@ fun PlaylistView(id: String) {
         // Tapped before the page arrived: load it, then play (never a dead button).
         app.scope.launch {
             val p = tryOrNull { app.core.getPlaylist(id = id) }
-            if (p != null && p.items.isNotEmpty()) { page = p; app.player.play(p.items, at = 0, context = context) }
+            if (p != null && p.items.isNotEmpty()) {
+                page = p
+                // `ordered`, read again with the new page: the chosen sort applies.
+                app.player.play(orderedOf(p.items), at = 0, context = context)
+            }
         }
     }
     fun shufflePlay() {

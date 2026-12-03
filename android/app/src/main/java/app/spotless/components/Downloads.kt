@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -107,6 +108,8 @@ fun DownloadsRetryRow(modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.spacedBy(Space.m), verticalAlignment = Alignment.CenterVertically) {
             Icon("info", size = 20.dp, tint = Palette.subdued)
             Text(if (n == 1) "1 song didn't download" else "$n songs didn't download", Modifier.weight(1f), font = Typo.font(14), color = Palette.subdued)
+            // `Spacer()`: the HStack's spacing before it, and its own 8 pt minimum.
+            Spacer(Modifier.width(8.dp))
             Button({ retryDownloads(app) }, Modifier.testTag("downloads-retry")) {
                 Text("Retry", font = Typo.font(14, Typo.Weight.bold), color = Palette.text)
             }

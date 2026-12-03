@@ -76,7 +76,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -641,6 +643,11 @@ fun LibraryRow(item: LibItem, modifier: Modifier = Modifier) {
 
     Box(
         modifier.fillMaxWidth().testTag("library-row")
+            // `.accessibilityAddTraits(.isButton)`, `.accessibilityAction(named: item.pinned ? "Unpin" : "Pin") { pin() }`
+            .semantics {
+                role = Role.Button
+                customActions = listOf(CustomAccessibilityAction(if (item.pinned) "Unpin" else "Pin") { pin(); true })
+            }
             .pointerInput(Unit) {
                 detectTapGestures(
                     onLongPress = { _ ->

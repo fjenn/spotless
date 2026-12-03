@@ -63,7 +63,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
@@ -765,7 +767,15 @@ fun ResultRow(item: BrowseItem, modifier: Modifier = Modifier, trailingClear: Bo
     // Song rows swipe, results and recent searches alike: right adds to the queue, left saves.
     RowSwipe(
         liked = liked, queue = { song?.let { app.queue(listOf(it)) } }, like = { song?.let { app.toggleLike(it) } },
-        modifier = modifier.testTag("result-row").semantics { stateDescription = if (block == RowBlock.explicit) "explicit, unavailable" else if (block != null) "unavailable" else "" }
+        modifier = modifier.testTag("result-row").semantics {
+                stateDescription = if (block == RowBlock.explicit) "explicit, unavailable" else if (block != null) "unavailable" else ""
+                if (song != null && !trailingClear) {
+                    customActions = listOf(
+                        CustomAccessibilityAction("Add to queue") { app.queue(listOf(song)); true },
+                        CustomAccessibilityAction(if (liked) "Remove from Liked Songs" else "Add to Liked Songs") { app.toggleLike(song); true },
+                    )
+                }
+            }
             .pointerInput(item, block) {
                 detectTapGestures(
                     onPress = {

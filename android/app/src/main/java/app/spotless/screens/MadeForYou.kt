@@ -193,7 +193,7 @@ private fun Hero(cards: List<MfyCard>) {
             verticalAlignment = Alignment.CenterVertically) {
             for ((i, c) in cards.take(3).withIndex()) {
                 ArtImage(c.thumbnail, Modifier.zIndex(if (i == 1) 1f else 0f).graphicsLayer { rotationZ = (i - 1) * 8f }
-                    .shadow(Color.Black.opacity(0.4), radius = 10.dp, y = 6.dp).size(110.dp), px = 320, radius = Radius.s)
+                    .shadow(Color.Black.opacity(0.4), radius = 10.dp, y = 6.dp, shape = RoundedRectangle(Radius.s)).size(110.dp), px = 320, radius = Radius.s)
             }
         }
         Column(Modifier.padding(horizontal = Space.gutter), verticalArrangement = Arrangement.spacedBy(Space.s)) {

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
@@ -126,12 +127,17 @@ fun ActionSheet(
                                     Text(sub, font = Typo.font(14), color = Palette.subdued)
                                 }
                             } else if (checked != null) {
-                                Text(r.title, Modifier.weight(1f), font = Typo.sheetItem, color = if (checked) Palette.accentText else Palette.text)
+                                // `Text · Spacer() · check · Spacer()`: the two spacers split the room, so the
+                                // check sits past the middle of the row (as the iPhone draws it), not at its end.
+                                Text(r.title, font = Typo.sheetItem, color = if (checked) Palette.accentText else Palette.text)
+                                Spacer(Modifier.weight(1f).widthIn(min = 8.dp))
                                 if (checked) Icon("check", size = 20.dp, tint = Palette.accent)
                             } else {
                                 Icon(r.icon, fill = r.fill, size = 24.dp, tint = if (r.tint == Palette.text) Palette.subdued else r.tint)
                                 Text(r.title, Modifier.weight(1f), font = Typo.sheetItem, color = Palette.text)
                             }
+                            // The row's trailing `Spacer()`: the HStack's spacing before it, and its own 8 pt minimum.
+                            if (checked != null) Spacer(Modifier.weight(1f).widthIn(min = 8.dp)) else Spacer(Modifier.width(8.dp))
                         }
                     }
                 }

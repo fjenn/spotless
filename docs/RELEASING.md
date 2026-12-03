@@ -1,6 +1,7 @@
 # Releasing Spotless
 
 Mac releases are below; iPhone (TestFlight) builds are in [their own section](#iphone-testflight).
+**To cut a release for every platform at once, follow [Cutting a release (all platforms)](#cutting-a-release-all-platforms) at the end.**
 
 Mac releases are built, signed with the Developer ID certificate, notarized, stapled and published
 by GitHub Actions ([`.github/workflows/release-mac.yml`](../.github/workflows/release-mac.yml))
@@ -137,19 +138,28 @@ No tests run in this job (unit, UI and E2E tests run locally: `ios/Encore/script
    Or Actions › Release iOS › Run workflow, with the tag (or empty, to build the chosen branch as
    it is). Mac tags (`v*`) and iPhone tags (`ios-v*`) never start each other's workflow.
 
-### Sideloading (SideStore / AltStore)
+### Sideloading (SideStore / AltStore / Sideloadly)
 
-Every `ios-v*` run creates the pre-release `ios-v<version>-<build>` on `fjenn/spotless` with
-`Spotless.ipa`, `Spotless-<version>-<build>.ipa` and `altstore.json` (an AltStore source for that
-one build, written by [`scripts/ci/altstore-source.rb`](../scripts/ci/altstore-source.rb) from the
-IPA's own Info.plist and size). It is marked pre-release and not latest, so
-`releases/latest` (the Mac DMG and its updater) never points at it.
+Spotless is never going on the App Store. People get the full iPhone app (this one, bundle
+`app.spotlessmusic.ios`) by sideloading it from the main release, like Tubeless:
 
-The public source is **https://opena.tech/spotless/altstore.json** (the opena site): it reads the
-newest `ios-v*` release with a `Spotless.ipa` from the GitHub API about once an hour and lists its
-builds, newest first, taking the permissions and minimum iOS from that release's `altstore.json`
-(AltStore refuses an install when the source's permissions differ from the IPA's). Nothing to do
-per release beyond pushing the tag.
+- Every `v*` tag also starts release-ios.yml. It builds the same archive (no TestFlight upload),
+  with `CFBundleShortVersionString` = the tag's `x.y.z` (`v1.0.4-rc.15` → `1.0.4`) and
+  `CFBundleVersion` = `CURRENT_PROJECT_VERSION` from project.yml, strips the signature, waits for
+  the release release-mac.yml creates, and attaches `Spotless.ipa` (stable name),
+  `Spotless-<version>.ipa` and `altstore.json` (an AltStore source for that build, written by
+  [`scripts/ci/altstore-source.rb`](../scripts/ci/altstore-source.rb) from the IPA's own
+  Info.plist and size), then rewrites `SHA256SUMS`. It never touches the release's latest flag.
+  It fails the run (red) if the IPA cannot be packaged, so a release without iPhone files is
+  visible. Runs only on `fjenn/spotless` (editions built from it skip it).
+- The public links: AltStore/SideStore source
+  `https://github.com/fjenn/spotless/releases/latest/download/altstore.json`, Sideloadly file
+  `releases/latest/download/Spotless.ipa`, guide https://opena.tech/spotless/iphone.
+- Every `ios-v*` run still creates the hidden pre-release `ios-v<version>-<build>` with
+  `Spotless.ipa`, `Spotless-<version>-<build>.ipa` and `altstore.json`, pre-release and never latest.
+- Dry run (proves the IPA builds, publishes nothing): Actions › Release iOS › Run workflow on a
+  branch with `tag` = a `v*` tag (it need not exist), `testflight` off, `dry_run` on. The IPAs and
+  `altstore.json` come back as the `Spotless-ipa` run artifact.
 
 Packaging the IPA never blocks TestFlight (it may fail on its own and only warns). If publishing
 fails after a successful upload, a full re-run would hit "build number already used"; instead
@@ -225,3 +235,72 @@ Everything starts in this working copy (private, on this Mac only). Two GitHub r
 | `fjenn/spotless-appstore` | The App Store edition (iPhone only, bundle `app.spotlessapp.ios`, no import or sign-in); its own source of truth, real history | In `~/spotless-appstore`: `scripts/appstore/sync.sh` brings fjenn/spotless's `crates/`, `ios/Encore/Encore` and `ios/EncoreCore` changes over as a PR (CI compiles the app unsigned); merge it when green. The old private mirror is backed up at `~/music-app/backups/spotless-appstore-private.git`. |
 
 After every iPhone or core change: publish the snapshot first, then run the App Store sync.
+
+## Cutting a release (all platforms)
+
+One `v*` tag on `fjenn/spotless` builds every platform onto **one** GitHub release. Stable names
+(link them as `https://github.com/fjenn/spotless/releases/latest/download/<name>`):
+
+| Platform | Stable name | Versioned copies / extras | Workflow |
+|---|---|---|---|
+| Mac | `Spotless.dmg` | `Spotless-<v>.dmg`, updater `.app.tar.gz` + `.sig`, `latest.json` | release-mac.yml (creates the release) |
+| Windows | `Spotless-Setup.exe` | `Spotless-<v>-Setup.exe` + `.sig` | release-windows.yml (tag push) |
+| Linux | `Spotless.AppImage`, `Spotless_amd64.deb` | `Spotless.AppImage.sig`, `Spotless.x86_64.rpm` | release-linux.yml (after Release macOS) |
+| Android | `Spotless-android.apk` | `Spotless-<v>-android-{arm64,armv7,x86_64,universal}.apk` | release-android.yml (tag push, waits for the release) |
+| iPhone | `Spotless.ipa` | `Spotless-<v>.ipa`, `altstore.json` | release-ios.yml (tag push, waits for the release) |
+| all | `SHA256SUMS` | | release-checksums.yml (after Linux/Windows/Android/iOS) |
+
+Steps (`V` is the new version, e.g. `1.0.4-rc.15` or `1.0.5`):
+
+1. **Merge** the work branches into `main` in `~/music-app/app` and remove their worktrees.
+2. **Bump the version** on `main`:
+   ```bash
+   V=1.0.4-rc.15
+   sed -i '' -E "s/^  \"version\": \".*\",/  \"version\": \"$V\",/" src-tauri/tauri.conf.json
+   sed -i '' -E "/^\[workspace.package\]/,/^\[/ s/^version = \".*\"/version = \"$V\"/" Cargo.toml
+   cargo update --workspace --offline          # Cargo.lock follows
+   ```
+   Add `## Spotless $V` at the top of `RELEASE_NOTES.md` (every platform, iPhone included).
+   Android takes its version from tauri.conf.json. The iPhone IPA takes `x.y.z` from the tag and
+   its build number from `ios/Encore/project.yml`; only for a TestFlight build in the same go, also
+   set `MARKETING_VERSION` / raise `CURRENT_PROJECT_VERSION` there. Commit.
+3. **Publish the snapshot** and push it:
+   ```bash
+   scripts/publish-snapshot.sh
+   git -C ~/music-app/public-snapshot push origin main
+   ```
+4. **Tag** in the snapshot and push the tag (this starts macOS, Windows, Android and iOS):
+   ```bash
+   cd ~/music-app/public-snapshot
+   git tag -a "v$V" -m "Spotless $V"
+   git push origin "v$V"
+   ```
+   Optional TestFlight build of the same commit: `git tag ios-v<MARKETING_VERSION>-<BUILD>` and push it.
+5. **Wait** (about 60-90 minutes; `gh run list -R fjenn/spotless --limit 10`): Release macOS
+   (~45 min, creates the release; a `-rc`/`-beta` tag comes out as pre-release), Release Windows,
+   Release Android and Release iOS (each attaches once the release exists), then Release Linux
+   (after macOS) and Release checksums. All must be green. Then check the release has every file:
+   ```bash
+   gh release view "v$V" -R fjenn/spotless --json assets --jq '.assets[].name' | sort
+   # must include: Spotless.dmg Spotless-Setup.exe Spotless.AppImage Spotless_amd64.deb
+   #               Spotless-android.apk Spotless.ipa altstore.json SHA256SUMS latest.json
+   ```
+   A missing platform: re-run that workflow from Actions with the tag (Release Android/iOS/Linux/
+   Windows › Run workflow, `tag` = `v$V`); then Release checksums › Run workflow with the tag.
+6. **Test** before it goes public: Actions › E2E (Windows, Linux) with `tag` = `v$V`, and
+   E2E updater with `from` = the current latest tag, `to` = `v$V`
+   (`gh workflow run e2e.yml -R fjenn/spotless -f tag=v$V`;
+   `gh workflow run e2e-update.yml -R fjenn/spotless -f from=v<previous> -f to=v$V`).
+7. **Mark it latest** (pre-release tags are skipped by `releases/latest` until then):
+   ```bash
+   gh release edit "v$V" -R fjenn/spotless --prerelease=false --latest
+   for f in Spotless.dmg Spotless-Setup.exe Spotless.AppImage Spotless_amd64.deb Spotless-android.apk Spotless.ipa altstore.json latest.json; do
+     printf '%s ' "$f"; curl -sIL -o /dev/null -w '%{http_code} %{url_effective}\n' "https://github.com/fjenn/spotless/releases/latest/download/$f"
+   done   # every line 200 and pointing at v$V
+   ```
+   Installed Mac/Windows/Linux/Android apps now see the update; AltStore/SideStore users see the
+   new iPhone version in the source.
+8. **Website** (opena.tech): every Spotless download link there is `releases/latest/download/<stable name>`
+   (iPhone: the /spotless/iphone guide), so nothing changes per release.
+9. **Publik edition** (`~/spotless-publik`, optional): `publik/sync.sh`, then `publik/release.sh v$V.1`.
+   release-ios.yml and release-android.yml skip `v*` tags there (only `fjenn/spotless` runs them).

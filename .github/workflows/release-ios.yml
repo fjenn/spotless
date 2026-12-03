@@ -1,12 +1,19 @@
 # Builds the iPhone app (ios/Encore) for the App Store and uploads it to App Store Connect, where it
 # shows up in TestFlight once Apple has processed it (usually 5-30 minutes after the run).
-# The same archive, unsigned, becomes Spotless.ipa for sideloading (SideStore / AltStore): published
-# on a GitHub pre-release named after the tag, with altstore.json (never the Mac "latest" release).
+# The same archive, unsigned, becomes Spotless.ipa for sideloading (SideStore / AltStore).
 #
-# Start it by pushing a tag:  git tag ios-v1.0.4-15 && git push origin ios-v1.0.4-15
-# (ios-v<MARKETING_VERSION>-<CURRENT_PROJECT_VERSION>, both from ios/Encore/project.yml; the run
-# fails at once if they differ) or from the Actions tab (Release iOS > Run workflow): with a tag,
-# that tag is built; without one, the chosen branch is built with whatever project.yml says.
+# Two kinds of tag start it:
+#   ios-v<MARKETING_VERSION>-<CURRENT_PROJECT_VERSION>  (both from ios/Encore/project.yml; the run
+#       fails at once if they differ): TestFlight upload, plus the IPA on a hidden pre-release
+#       named after the tag.
+#   v<version>  (the normal release tag, with release-mac/windows/linux/android): no TestFlight
+#       upload; the IPA is built with CFBundleShortVersionString = the tag's x.y.z and
+#       CFBundleVersion = project.yml's build number, and Spotless.ipa, Spotless-<version>.ipa and
+#       altstore.json are attached to that same release (created by release-mac.yml; this job waits
+#       for it), then SHA256SUMS is rewritten. Only on fjenn/spotless (not on forks/editions).
+# Or from the Actions tab (Release iOS > Run workflow): with a tag, that tag is built; without one,
+# the chosen branch is built with whatever project.yml says. dry_run builds everything (for a v*
+# tag that need not exist yet) and keeps the files as a run artifact instead of publishing.
 # App Store Connect refuses a build number it has already seen: bump CURRENT_PROJECT_VERSION.
 #
 # Signing is Xcode's automatic signing driven by the App Store Connect API key
@@ -32,21 +39,26 @@ name: Release iOS
 
 on:
   push:
-    tags: ["ios-v*"]
+    tags: ["ios-v*", "v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to build, e.g. ios-v1.0.4-15 (empty: the chosen branch as it is)"
+        description: "Tag to build: ios-v1.0.4-15 (TestFlight) or v1.0.5 (attach to that release); empty: the chosen branch as it is"
         required: false
         type: string
       testflight:
-        description: "Upload to TestFlight (off: only the sideload IPA on GitHub)"
+        description: "Upload to TestFlight (ios-v* tag or empty tag only; off: only the sideload IPA)"
         required: false
         type: boolean
         default: true
+      dry_run:
+        description: "Build the IPA and altstore.json, keep them as a run artifact, publish and upload nothing"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
-  contents: write   # the sideload IPA's GitHub release (ios-v* tags only)
+  contents: write   # the sideload IPA on a GitHub release (tags only)
 
 # One upload per tag at a time; never cancel a run that may be halfway through an upload.
 concurrency:
@@ -59,13 +71,17 @@ env:
 
 jobs:
   testflight:
+    # v* tags are the whole-app release of fjenn/spotless; other repos built from it (editions) skip.
+    if: github.event_name != 'push' || startsWith(github.ref_name, 'ios-v') || github.repository == 'fjenn/spotless'
     # macOS 26 image with the newest stable Xcode (App Store uploads must use a current SDK; the
     # project needs Swift 5.10+ and the iOS 17 SDK at the very least).
     runs-on: macos-26
     timeout-minutes: 120
     env:
       TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
-      # Tag pushes always upload; a manual run can skip TestFlight and only publish the IPA.
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+      # ios-v* pushes always upload; a manual run follows its testflight box; v* tags never upload
+      # (UPLOAD is narrowed in "Resolve tag and version").
       UPLOAD: ${{ github.event_name == 'push' || inputs.testflight }}
     steps:
       - name: Paths
@@ -109,27 +125,57 @@ jobs:
       - name: Resolve tag and version
         run: |
           set -euo pipefail
+          # KIND: ios (ios-v* tag: TestFlight), release (v* tag: the whole-app release), none.
+          KIND=none; RELEASE_VERSION=""
+          if [[ "$TAG" =~ ^ios-v([0-9]+\.[0-9]+(\.[0-9]+)?)-([0-9]+)$ ]]; then
+            KIND=ios; TAG_VERSION="${BASH_REMATCH[1]}"; TAG_BUILD="${BASH_REMATCH[3]}"
+          elif [[ "$TAG" =~ ^v(([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?)$ ]]; then
+            KIND=release; RELEASE_VERSION="${BASH_REMATCH[1]}"; TAG_VERSION="${BASH_REMATCH[2]}"
+          elif [ -n "$TAG" ]; then
+            echo "::error::'$TAG' is not a release tag (expected ios-v<version>-<build>, e.g. ios-v1.0.4-15, or v<x.y.z>[-pre], e.g. v1.0.5)"; exit 1
+          fi
+          TAG_EXISTS=false
           if [ -n "$TAG" ]; then
-            if ! [[ "$TAG" =~ ^ios-v([0-9]+\.[0-9]+(\.[0-9]+)?)-([0-9]+)$ ]]; then
-              echo "::error::'$TAG' is not an iOS release tag (expected ios-v<version>-<build>, e.g. ios-v1.0.4-15)"; exit 1
+            if git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"; then
+              TAG_EXISTS=true
+              git checkout --quiet "refs/tags/$TAG"
+            elif [ "$KIND" = release ] && [ "$DRY_RUN" = true ]; then
+              echo "tag $TAG does not exist; dry run builds the chosen branch as $TAG"
+            else
+              echo "::error::tag $TAG does not exist on origin"; exit 1
             fi
-            TAG_VERSION="${BASH_REMATCH[1]}"; TAG_BUILD="${BASH_REMATCH[3]}"
-            git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG" \
-              || { echo "::error::tag $TAG does not exist on origin"; exit 1; }
-            git checkout --quiet "refs/tags/$TAG"
           fi
           yml="$PROJECT_DIR/project.yml"
           VERSION="$(sed -n -E 's/^ *MARKETING_VERSION: *"?([^"]*)"? *$/\1/p' "$yml" | head -1)"
           BUILD="$(sed -n -E 's/^ *CURRENT_PROJECT_VERSION: *"?([^"]*)"? *$/\1/p' "$yml" | head -1)"
           echo "project.yml: version $VERSION build $BUILD${TAG:+  tag $TAG}"
           [ -n "$VERSION" ] && [ -n "$BUILD" ] || { echo "::error::MARKETING_VERSION / CURRENT_PROJECT_VERSION not found in $yml"; exit 1; }
-          if [ -n "$TAG" ] && { [ "$VERSION" != "$TAG_VERSION" ] || [ "$BUILD" != "$TAG_BUILD" ]; }; then
+          if [ "$KIND" = ios ] && { [ "$VERSION" != "$TAG_VERSION" ] || [ "$BUILD" != "$TAG_BUILD" ]; }; then
             echo "::error::Tag $TAG does not match $yml (MARKETING_VERSION $VERSION, CURRENT_PROJECT_VERSION $BUILD). Set them to $TAG_VERSION / $TAG_BUILD, commit, and tag that commit."
             exit 1
           fi
+          UPLOAD_NOW="$UPLOAD"
+          if [ "$KIND" = release ]; then
+            # The release version wins over project.yml (passed to xcodebuild below): the iPhone app
+            # says the same version as every other platform. The build number stays project.yml's.
+            # Hold the tag to the app version as release-mac.yml does.
+            CONF_VERSION="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' src-tauri/tauri.conf.json)"
+            if [ "$CONF_VERSION" != "$RELEASE_VERSION" ]; then
+              if [ "$TAG_EXISTS" = false ]; then echo "::notice::dry run: $TAG is not the app version ($CONF_VERSION); building anyway"
+              else echo "::error::Tag $TAG does not match src-tauri/tauri.conf.json ($CONF_VERSION)"; exit 1; fi
+            fi
+            [ "$VERSION" = "$TAG_VERSION" ] || echo "::notice::project.yml says MARKETING_VERSION $VERSION; this IPA is built as $TAG_VERSION (from $TAG)"
+            VERSION="$TAG_VERSION"
+            UPLOAD_NOW=false   # TestFlight builds come from ios-v* tags only
+          fi
+          [ "$DRY_RUN" = true ] && UPLOAD_NOW=false
+          echo "kind $KIND  version $VERSION  build $BUILD  upload $UPLOAD_NOW"
           {
+            echo "KIND=$KIND"
             echo "VERSION=$VERSION"
             echo "BUILD=$BUILD"
+            echo "RELEASE_VERSION=$RELEASE_VERSION"
+            echo "UPLOAD=$UPLOAD_NOW"
           } >> "$GITHUB_ENV"
 
       - uses: maxim-lobanov/setup-xcode@v1
@@ -260,7 +306,8 @@ jobs:
             -authenticationKeyPath "$ASC_KEY_PATH" \
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER" \
-            DEVELOPMENT_TEAM="$TEAM_ID" > "$LOG" 2>&1 || status=$?
+            DEVELOPMENT_TEAM="$TEAM_ID" MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" \
+            > "$LOG" 2>&1 || status=$?
           grep -E 'error:|Signing Identity|Provisioning Profile|\*\* ARCHIVE' "$LOG" | sort -u | head -100 || true
           if [ "$status" -ne 0 ]; then
             tail -60 "$LOG"
@@ -329,28 +376,74 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           echo "uploaded $VERSION build $BUILD"
 
-      # One pre-release per iOS tag on this repo, never "latest" (releases/latest stays the Mac
-      # DMG): Spotless.ipa, Spotless-<version>-<build>.ipa and altstore.json (the AltStore/SideStore
-      # source for this build; opena.tech/spotless/altstore.json serves the newest one). Safe to
-      # re-run: existing assets are replaced.
-      - name: Publish the IPA to GitHub (sideloading)
-        id: publish
-        if: env.TAG != '' && steps.ipa.outcome == 'success'
-        env:
-          GH_TOKEN: ${{ github.token }}
+      # The sideload files: Spotless.ipa (stable name), a versioned copy and altstore.json (the
+      # AltStore/SideStore source for this build; the public source is the latest release's). ios-v* tags: Spotless-<version>-<build>.ipa; v* tags: Spotless-<version>.ipa.
+      - name: Sideload files
+        id: files
+        if: steps.ipa.outcome == 'success'
         run: |
           set -euo pipefail
           OUT="$RUNNER_TEMP/sideload"
           rm -rf "$OUT"; mkdir -p "$OUT"
-          NAMED="Spotless-$VERSION-$BUILD.ipa"
+          if [ "$KIND" = release ]; then NAMED="Spotless-$RELEASE_VERSION.ipa"; else NAMED="Spotless-$VERSION-$BUILD.ipa"; fi
           cp "$IPA" "$OUT/Spotless.ipa"
           cp "$IPA" "$OUT/$NAMED"
           ruby scripts/ci/altstore-source.rb "$IPA_APP" "$IPA" \
-            "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$NAMED" > "$OUT/altstore.json"
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/${TAG:-untagged}/$NAMED" > "$OUT/altstore.json"
+          ruby -rjson -e 'v = JSON.parse(File.read(ARGV[0]))["apps"][0]["versions"][0]; puts "altstore.json: #{v["version"]} (#{v["buildVersion"]}) #{v["downloadURL"]}"' "$OUT/altstore.json"
+          ls -la "$OUT"
+          {
+            echo "SIDELOAD_DIR=$OUT"
+            echo "NAMED=$NAMED"
+          } >> "$GITHUB_ENV"
+
+      # v* tag: attach to the release release-mac.yml creates (it notarizes for a while; latest.json
+      # is its last asset), next to the DMG, installers and APKs, then rewrite SHA256SUMS (as
+      # release-android.yml does, in case this job is the last to attach). Never changes the
+      # release's latest / pre-release flags.
+      - name: Attach the IPA to the release
+        id: attach
+        if: env.KIND == 'release' && env.DRY_RUN != 'true' && steps.files.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 150); do
+            if gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx latest.json; then break; fi
+            [ "$i" -lt 150 ] || { echo "::error::release $TAG with latest.json never appeared"; exit 1; }
+            echo "waiting for the $TAG release (release-mac.yml)… ($i)"; sleep 60
+          done
+          gh release upload "$TAG" --clobber "$SIDELOAD_DIR/Spotless.ipa" "$SIDELOAD_DIR/$NAMED" "$SIDELOAD_DIR/altstore.json"
+          for attempt in 1 2 3 4 5; do
+            gh api "repos/$GH_REPO/releases/tags/$TAG" \
+              --jq '.assets[] | select(.name != "latest.json" and .name != "SHA256SUMS" and (.digest // "") != "") | "\(.digest | ltrimstr("sha256:"))  \(.name)"' \
+              | sort -k2 > "$RUNNER_TEMP/SHA256SUMS"
+            [ "$(grep -c -E '  Spotless(-.*)?\.ipa$' "$RUNNER_TEMP/SHA256SUMS")" -ge 2 ] && break
+            [ "$attempt" -lt 5 ] || { echo "::error::the IPA assets have no digests on $TAG"; exit 1; }
+            sleep 10
+          done
+          (cd "$SIDELOAD_DIR" && grep -E '  (Spotless(-.*)?\.ipa|altstore\.json)$' "$RUNNER_TEMP/SHA256SUMS" | shasum -a 256 -c -)
+          gh release upload "$TAG" "$RUNNER_TEMP/SHA256SUMS" --clobber
+          {
+            echo "### Spotless for iPhone $VERSION ($BUILD) attached to $TAG"
+            gh release view "$TAG" --json url --jq .url
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # ios-v* tag: one pre-release per iOS tag, never "latest" (releases/latest stays the main
+      # release). Safe to re-run: existing assets are replaced.
+      - name: Publish the IPA to GitHub (sideloading)
+        id: publish
+        if: env.KIND == 'ios' && env.DRY_RUN != 'true' && steps.files.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          OUT="$SIDELOAD_DIR"
           ASSETS=("$OUT/Spotless.ipa" "$OUT/$NAMED" "$OUT/altstore.json")
           NOTES="Spotless for iPhone $VERSION ($BUILD), unsigned for sideloading (iOS 17+).
 
-          Install with SideStore or AltStore: add the source https://opena.tech/spotless/altstore.json and tap Install, or open Spotless.ipa in either. With a free Apple ID the app is re-signed every 7 days (both tools refresh it on their own). The Mac app is in the latest release."
+          A TestFlight build. Most people want the iPhone files on the latest release instead (https://github.com/$GITHUB_REPOSITORY/releases/latest, guide: https://opena.tech/spotless/iphone). With a free Apple ID the app is re-signed every 7 days (AltStore and SideStore refresh it on their own)."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
             gh release edit "$TAG" --prerelease --latest=false
@@ -363,19 +456,23 @@ jobs:
             gh release view "$TAG" --json url --jq .url
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # A dispatch without a tag publishes nothing, and a failed publish should not need a rebuild:
-      # keep the IPA as a run artifact in both cases.
+      # A dispatch without a tag or a dry run publishes nothing, and a failed publish should not
+      # need a rebuild: keep the sideload files as a run artifact in those cases.
       - name: Keep the IPA
-        if: always() && steps.ipa.outcome == 'success' && (env.TAG == '' || steps.publish.outcome == 'failure')
+        if: always() && steps.files.outcome == 'success' && (env.TAG == '' || env.DRY_RUN == 'true' || steps.publish.outcome == 'failure' || steps.attach.outcome == 'failure')
         uses: actions/upload-artifact@v4
         with:
           name: Spotless-ipa
-          path: ${{ runner.temp }}/Spotless.ipa
+          path: ${{ runner.temp }}/sideload
           retention-days: 7
 
       - name: Sideload IPA missing
         if: steps.ipa.outcome == 'failure'
-        run: echo "::warning::The unsigned IPA could not be packaged (see 'Unsigned IPA for sideloading'); TestFlight is unaffected, nothing was published for sideloading."
+        run: |
+          if [ "$KIND" = release ]; then
+            echo "::error::The unsigned IPA could not be packaged (see 'Unsigned IPA for sideloading'); the $TAG release has no iPhone files."; exit 1
+          fi
+          echo "::warning::The unsigned IPA could not be packaged (see 'Unsigned IPA for sideloading'); TestFlight is unaffected, nothing was published for sideloading."
 
       - name: Keep the logs
         if: failure()

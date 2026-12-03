@@ -1,11 +1,13 @@
 name: Release checksums
 
-# SHA256SUMS on every release, once the last platform (Linux, which runs after the Mac release) has
-# attached its files. The hashes are the ones GitHub computed on upload (the assets' `digest`), so
+# SHA256SUMS on every release, once the last platform has attached its files (Linux runs after the
+# Mac release; Windows, Android and iOS run on the v* tag and the last two also rewrite it themselves).
+# It lists every asset: DMG, installers, AppImage/deb/rpm, APKs, Spotless.ipa + versioned IPA and
+# altstore.json. The hashes are the ones GitHub computed on upload (the assets' `digest`), so
 # nothing is downloaded. Check a download with: sha256sum -c SHA256SUMS --ignore-missing
 on:
   workflow_run:
-    workflows: ["Release Linux", "Release Windows"]
+    workflows: ["Release Linux", "Release Windows", "Release Android", "Release iOS"]
     types: [completed]
   workflow_dispatch:
     inputs:
@@ -23,7 +25,13 @@ concurrency:
 
 jobs:
   sums:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    # Android and iOS only for v* tag runs (iOS also runs on ios-v* tags, whose pre-releases are
+    # not the main release, and on manual dry runs from branches).
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       (contains(fromJSON('["Release Linux", "Release Windows"]'), github.event.workflow_run.name) ||
+        startsWith(github.event.workflow_run.head_branch, 'v')))
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}

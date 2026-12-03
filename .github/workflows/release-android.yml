@@ -39,6 +39,8 @@ concurrency:
 
 jobs:
   build:
+    # v* tags are the whole-app release of fjenn/spotless; editions built from it (no Android key) skip.
+    if: github.event_name != 'push' || github.repository == 'fjenn/spotless'
     permissions:
       contents: read
     uses: ./.github/workflows/android.yml

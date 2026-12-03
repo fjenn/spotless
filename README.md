@@ -20,7 +20,7 @@
 <div align="center">
 
 <sub>Apple silicon and Intel, signed and notarized, updates itself.
-&nbsp;·&nbsp; <b>iPhone:</b> coming soon to the App Store; <a href="#install-on-iphone">install it yourself</a> in the meantime.</sub><br>
+&nbsp;·&nbsp; <b>iPhone:</b> not on the App Store; <a href="#install-on-iphone">sideload it</a> with AltStore, SideStore or Sideloadly.</sub><br>
 <sub>[Website][website] &nbsp;·&nbsp; [Support][support] &nbsp;·&nbsp; [All releases][releases]
 &nbsp;·&nbsp; [Report a bug][bug]</sub>
 
@@ -51,12 +51,22 @@
 
 ## Install on iPhone
 
-Spotless for iPhone is coming to the App Store soon. If you want it now, install it yourself:
+Spotless isn't on the App Store, so you install it yourself. This is the full iPhone app, the same
+one as on TestFlight. It needs iOS 17 or later. Step by step: [opena.tech/spotless/iphone](https://opena.tech/spotless/iphone).
 
+- **AltStore or SideStore:** add this source, then install Spotless from it. Updates show up there too.
+  ```
+  https://github.com/fjenn/spotless/releases/latest/download/altstore.json
+  ```
+- **Sideloadly** (from a Mac or PC): download
+  [`Spotless.ipa`](https://github.com/fjenn/spotless/releases/latest/download/Spotless.ipa),
+  drop it into [Sideloadly](https://sideloadly.io) with your iPhone connected, then trust the app in
+  Settings > General > VPN & Device Management.
 - **Build it** with Xcode and your own Apple ID, following [Build from source › iPhone](#iphone)
-  (change the bundle ID and team to your own). An AI coding agent can do this from this README.
-- **Or sideload the ready-made IPA** from the latest `ios-v*` [release][releases] with the tool you
-  prefer. Needs iOS 17 or later.
+  (change the bundle ID and team to your own).
+
+With a free Apple ID, sideloaded apps need a refresh every 7 days; [AltStore](https://altstore.io) and
+[SideStore](https://sidestore.io) do that for you.
 
 ## Install on Linux
 

@@ -2,10 +2,10 @@
 # frozen_string_literal: true
 # Write an AltStore/SideStore source (https://faq.altstore.io/developers/make-a-source) for one
 # unsigned Spotless IPA. Used by .github/workflows/release-ios.yml, which attaches the result to the
-# ios-v* GitHub release as altstore.json. The public source at https://opena.tech/spotless/altstore.json
-# (the opena site) reads this file from the newest iOS release for the facts only the IPA knows
-# (permissions, minimum iOS), so the source can never disagree with the IPA it points at: AltStore
-# refuses to install an app whose entitlements or usage descriptions differ from the source's.
+# release as altstore.json (v* releases and ios-v* pre-releases). The public source is
+# https://github.com/fjenn/spotless/releases/latest/download/altstore.json. It is written from the
+# IPA's own Info.plist (permissions, minimum iOS), so the source can never disagree with the IPA it
+# points at: AltStore refuses to install an app whose entitlements or usage descriptions differ.
 #
 #   ruby scripts/ci/altstore-source.rb <Spotless.app> <ipa file> <download url> > altstore.json
 #

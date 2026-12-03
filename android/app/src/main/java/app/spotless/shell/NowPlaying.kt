@@ -490,6 +490,7 @@ private fun TitleRow(song: SongItem?) {
             }
         } else if (song != null) {
             val liked = app.library.isLiked(song.videoId)
+            // (iOS's `.symbolEffect(.bounce)` does nothing here: the Phosphor glyphs are image assets, not symbols.)
             Button({ app.likeButton(song) },
                 Modifier.testTag("np-like").semantics { contentDescription = if (liked) "Saved in Liked Songs" else "Add to Liked Songs" }) {
                 Icon(if (liked) "check-circle" else "plus-circle", fill = liked, size = 28.dp, tint = if (liked) Palette.accent else Palette.text)
@@ -886,13 +887,13 @@ fun Scrubber(modifier: Modifier = Modifier, compact: Boolean = false, trackHeigh
         if (!compact) {
             val color = Palette.text.opacity(0.7)
             Row(Modifier.outset(top = 8.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(timecode(value * p.duration), font = Typo.time, color = color)
+                Text(timecode(value * p.duration), font = Typo.time.monospacedDigit(), color = color)
                 Spacer(Modifier.weight(1f))
                 if (middle != null) {
-                    Text(middle, Modifier.testTag("np-scrubber-chapter"), font = Typo.font(12, Typo.Weight.semibold), color = Palette.text, lineLimit = 1)
+                    Text(middle, Modifier.testTag("np-scrubber-chapter"), font = Typo.font(12, Typo.Weight.semibold).monospacedDigit(), color = Palette.text, lineLimit = 1)
                     Spacer(Modifier.weight(1f))
                 }
-                Text("-" + timecode(max(0.0, p.duration - value * p.duration)), font = Typo.time, color = color)
+                Text("-" + timecode(max(0.0, p.duration - value * p.duration)), font = Typo.time.monospacedDigit(), color = color)
             }
         }
     }
@@ -962,6 +963,7 @@ fun NextInQueueCard() {
                             Text(item.song.title, font = Typo.rowTitle, lineLimit = 1)
                             Text(item.song.artists, font = Typo.rowSubtitle, color = Palette.subdued, lineLimit = 1)
                         }
+                        Spacer(Modifier.width(8.dp))
                     }
                 }
             }

@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
@@ -291,6 +293,7 @@ fun RadioMoreSheet(title: String, art: String?, subtitle: String, rows: List<She
                         horizontalArrangement = Arrangement.spacedBy(Space.l), verticalAlignment = Alignment.CenterVertically) {
                         Icon(r.icon, fill = r.fill, size = 24.dp, tint = Palette.subdued)
                         Text(r.title, Modifier.weight(1f), font = Typo.sheetItem)
+                        Spacer(Modifier.width(8.dp))
                     }
                 }
             }

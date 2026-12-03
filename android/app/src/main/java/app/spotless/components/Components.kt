@@ -74,6 +74,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -276,7 +278,14 @@ fun TrackRow(
     val tap by rememberUpdatedState(onTap)
     RowSwipe(
         liked = liked, queue = { app.queue(listOf(song), from = context?.title) }, like = { app.toggleLike(song) },
-        modifier = modifier.height(Metrics.rowHeight).testTag("track-row").semantics { stateDescription = if (block != null) "unavailable" else "" }
+        modifier = modifier.height(Metrics.rowHeight).testTag("track-row").semantics {
+                stateDescription = if (block != null) "unavailable" else ""
+                customActions = listOf(
+                    CustomAccessibilityAction("Add to queue") { app.queue(listOf(song), from = context?.title); true },
+                    CustomAccessibilityAction("More options") { app.sheet = SheetSubject.Track(song, context = context); true },
+                    CustomAccessibilityAction(if (liked) "Remove from Liked Songs" else "Add to Liked Songs") { app.toggleLike(song); true },
+                )
+            }
             .pointerInput(song.videoId, block) {
                 detectTapGestures(
                     onPress = {
