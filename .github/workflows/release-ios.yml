@@ -17,8 +17,9 @@
 # App Store Connect refuses a build number it has already seen: bump CURRENT_PROJECT_VERSION.
 #
 # Signing is Xcode's automatic signing driven by the App Store Connect API key
-# (-allowProvisioningUpdates -authenticationKey*): Xcode creates or fetches the certificates and
-# profiles it needs and uses the cloud-managed Apple Distribution certificate for the export, so
+# (-allowProvisioningUpdates -authenticationKey*): Xcode creates or fetches the profiles it needs,
+# signs the archive with the imported IOS_DEV_CERTIFICATE identity (never a new certificate) and
+# uses the cloud-managed Apple Distribution certificate for the export, so
 # no certificate or profile is stored in the repo. That needs an Admin key (or App Manager with
 # access to Certificates, Identifiers & Profiles and to cloud-managed distribution certificates);
 # a Developer key can upload builds but cannot create distribution signing assets. docs/RELEASING.md
@@ -30,6 +31,8 @@
 #   APPLE_API_ISSUER_ID      its Issuer ID
 #   APPLE_IOS_API_KEY        optional: base64 of a separate .p8 for iOS signing (e.g. an Admin key,
 #   APPLE_IOS_API_KEY_ID       leaving the Mac's notarization key as it is); used when both are set
+#   IOS_DEV_CERTIFICATE      base64 .p12 of the team's one Apple Development certificate (required)
+#   IOS_DEV_CERTIFICATE_PASSWORD  its password
 # Variables (repository variables, not secret):
 #   APPLE_TEAM_ID            optional: the 10-character team ID. Without it the team is read from
 #                            App Store Connect (the bundle ID's App ID prefix).
@@ -224,10 +227,15 @@ jobs:
           echo "team ID from $src"
           echo "TEAM_ID=$TEAM_ID" >> "$GITHUB_ENV"
 
-      # A throwaway keychain, default for this job: automatic signing stores the private key of the
-      # Apple Development certificate it creates for the archive here, not in the runner's login
-      # keychain. Random password, deleted in the cleanup step.
+      # A throwaway keychain, default for this job, holding the team's one Apple Development identity
+      # (IOS_DEV_CERTIFICATE, the .p12 of the Mac's "Apple Development" certificate). With it in the
+      # keychain, automatic signing reuses that certificate instead of creating a new one on every
+      # run (each run used to add one until the account hit Apple's certificate limit). Random
+      # password, deleted in the cleanup step.
       - name: Signing keychain
+        env:
+          IOS_DEV_CERTIFICATE: ${{ secrets.IOS_DEV_CERTIFICATE }}
+          IOS_DEV_CERTIFICATE_PASSWORD: ${{ secrets.IOS_DEV_CERTIFICATE_PASSWORD }}
         run: |
           set -euo pipefail
           KEYCHAIN="$RUNNER_TEMP/spotless-ios.keychain-db"
@@ -239,6 +247,19 @@ jobs:
           # shellcheck disable=SC2046
           security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
           security default-keychain -d user -s "$KEYCHAIN"
+          if [ -z "${IOS_DEV_CERTIFICATE:-}" ] || [ -z "${IOS_DEV_CERTIFICATE_PASSWORD:-}" ]; then
+            echo "::error::IOS_DEV_CERTIFICATE / IOS_DEV_CERTIFICATE_PASSWORD not set: without them Xcode creates a new Apple Development certificate on every run (see ~/.claude memory apple-signing)."
+            exit 1
+          fi
+          CERT="$RUNNER_TEMP/ios-dev.p12"
+          (umask 077; printf '%s' "$IOS_DEV_CERTIFICATE" | base64 --decode > "$CERT")
+          security import "$CERT" -k "$KEYCHAIN" -P "$IOS_DEV_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security -T /usr/bin/xcodebuild >/dev/null
+          rm -f "$CERT"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          security find-identity -v -p codesigning "$KEYCHAIN" | grep -q '"Apple Development: ' \
+            || { echo "::error::IOS_DEV_CERTIFICATE holds no valid Apple Development identity"; exit 1; }
+          echo "Apple Development identity imported"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
