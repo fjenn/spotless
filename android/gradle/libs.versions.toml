@@ -9,6 +9,7 @@ coroutines = "1.10.2"
 serialization = "1.9.0"
 coil = "3.2.0"
 junit = "4.13.2"
+robolectric = "4.18.1"
 media = "1.7.0"
 camera = "1.5.3"
 zxing = "3.5.3"
@@ -40,6 +41,7 @@ camera-view = { module = "androidx.camera:camera-view", version.ref = "camera" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 
 junit = { module = "junit:junit", version.ref = "junit" }
+robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
 coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
 
 [plugins]

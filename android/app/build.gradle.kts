@@ -141,6 +141,8 @@ dependencies {
     // JVM unit tests (app/src/test): the ports of ios/Encore/EncoreTests for the core and app layers.
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)
+    // A stand-in for Android's ConnectivityManager (NetworkConditionsTests).
+    testImplementation(libs.robolectric)
 }
 
 // `-Ponly=design,components,app,core,gallery` compiles just those packages (plus MainActivity):

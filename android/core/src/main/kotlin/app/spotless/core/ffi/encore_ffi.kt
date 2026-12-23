@@ -2047,7 +2047,7 @@ public interface EncoreCoreInterface {
     
     /**
      * Android only. The network changed (`ConnectivityManager.NetworkCallback`): `online` = a
-     * validated network exists, `metered` = it is not `NET_CAPABILITY_NOT_METERED` (or Data Saver
+     * network with internet exists, `metered` = it is not `NET_CAPABILITY_NOT_METERED` (or Data Saver
      * is on). Call once right after construction with the current status, then on every change.
      */
     fun `networkChanged`(`online`: kotlin.Boolean, `metered`: kotlin.Boolean)
@@ -2624,7 +2624,7 @@ open class EncoreCore: Disposable, AutoCloseable, EncoreCoreInterface
     
     /**
      * Android only. The network changed (`ConnectivityManager.NetworkCallback`): `online` = a
-     * validated network exists, `metered` = it is not `NET_CAPABILITY_NOT_METERED` (or Data Saver
+     * network with internet exists, `metered` = it is not `NET_CAPABILITY_NOT_METERED` (or Data Saver
      * is on). Call once right after construction with the current status, then on every change.
      */override fun `networkChanged`(`online`: kotlin.Boolean, `metered`: kotlin.Boolean)
         = 

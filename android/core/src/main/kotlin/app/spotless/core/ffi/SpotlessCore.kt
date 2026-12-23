@@ -114,8 +114,11 @@ class KeystoreSecretStore(context: Context) : SecretStore {
 }
 
 /**
- * `NWPathMonitor`'s stand-in: reports the default network to the core (`online` = validated
+ * `NWPathMonitor`'s stand-in: reports the default network to the core (`online` = it offers
  * internet, `metered` = cellular or a metered hotspot), once now and on every change.
+ *
+ * `online` does not ask for `NET_CAPABILITY_VALIDATED`. That one is missing on working networks too:
+ * until Android's own probe has reached Google, and for as long as a carrier or an ad blocker stops it.
  */
 class NetworkMonitor(context: Context, private val core: EncoreCore) {
     private val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -131,7 +134,7 @@ class NetworkMonitor(context: Context, private val core: EncoreCore) {
     private fun report(caps: NetworkCapabilities?) {
         val online = caps != null &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
         val metered = caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
         core.networkChanged(online, metered)
     }

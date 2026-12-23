@@ -190,7 +190,7 @@ pub(crate) fn start_network_monitor(cb: NetCb) -> bool {
 #[uniffi::export]
 impl EncoreCore {
     /// Android only. The network changed (`ConnectivityManager.NetworkCallback`): `online` = a
-    /// validated network exists, `metered` = it is not `NET_CAPABILITY_NOT_METERED` (or Data Saver
+    /// network with internet exists, `metered` = it is not `NET_CAPABILITY_NOT_METERED` (or Data Saver
     /// is on). Call once right after construction with the current status, then on every change.
     pub fn network_changed(&self, online: bool, metered: bool) {
         let mut n = net().lock().unwrap_or_else(|e| e.into_inner());
