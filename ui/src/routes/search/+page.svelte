@@ -537,7 +537,7 @@
 	</div>
 
 	<div class="flex flex-col gap-8 px-[var(--content-spacing)] pt-2 pb-10">
-		{#if corr && corr.query && fold(corr.query) !== fold(q) && corr.kind !== 'library' && corr.kind !== 'offline'}
+		{#if corr && corr.query && fold(corr.query) !== fold(q) && corr.kind !== 'library' && corr.kind !== 'offline' && corr.kind !== 'unreachable'}
 			<p class="-mb-4 text-sm text-text-subdued" data-testid="search-correction">
 				Showing results for <a class="font-bold text-white hover:underline" href={`/search?q=${encodeURIComponent(corr.query)}`}>{corr.query}</a>
 			</p>

@@ -271,7 +271,8 @@
 		if (!results.length || !ov) return '';
 		if (ov.tryThese) return 'Try these';
 		const c = ov.correction;
-		return c && c.kind !== 'library' && c.kind !== 'offline' ? `Showing results for “${c.query}”` : '';
+		// Library-only answers (offline, YouTube unreachable) correct nothing: the search page says why.
+		return c && !['library', 'offline', 'unreachable'].includes(c.kind) ? `Showing results for “${c.query}”` : '';
 	});
 	// ↑↓ keep the highlighted row in view inside the scrolling overlay.
 	$effect(() => {
