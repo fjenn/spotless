@@ -1612,7 +1612,7 @@ impl AppState {
             // across queues (issue #117: off by default, so an album opened while shuffle is on
             // plays in order). A song picked in the playlist that is already playing shuffled is
             // still that playlist: shuffle stays on.
-            let same_context = same_shuffled_context(&q, source_id.as_deref());
+            let same_context = same_shuffled_context(&q, source_id.as_deref(), source_name.as_deref());
             let keep_shuffled = shuffle || same_context || (sticky && q.shuffle_orig.is_some());
             // ── stream: podcast-upnext ── an episode's queue is in listening order, never shuffled.
             let keep_shuffled = keep_shuffled
@@ -5227,9 +5227,19 @@ fn arrange_new_context(
     }
 }
 
-/// Is `source_id` the playlist/album that is playing shuffled right now?
-fn same_shuffled_context(q: &QueueState, source_id: Option<&str>) -> bool {
-    q.shuffle_orig.is_some() && source_id.is_some() && q.source_id.as_deref() == source_id
+/// Is `source_id` the playlist/album that is playing shuffled right now? A list with no source id
+/// (a Your Mix: it is no YouTube playlist, so the apps send only its title) is the same list when
+/// the shuffled queue has no source id either and the same title, as the mix pages already decide
+/// "playing this". Without that, a song picked in a shuffled mix turned shuffle off and the songs
+/// after it in list order played next.
+fn same_shuffled_context(q: &QueueState, source_id: Option<&str>, source_name: Option<&str>) -> bool {
+    if q.shuffle_orig.is_none() {
+        return false;
+    }
+    match source_id {
+        Some(_) => q.source_id.as_deref() == source_id,
+        None => q.source_id.is_none() && source_name.is_some() && q.source_name.as_deref() == source_name,
+    }
 }
 
 /// Shuffle turned on mid-playlist draws from the whole playlist, as in Spotify: the rows above the
@@ -6839,14 +6849,21 @@ mod tests {
             source_id: Some("PL1".into()),
             ..Default::default()
         };
-        assert!(same_shuffled_context(&q, Some("PL1")));
-        assert!(!same_shuffled_context(&q, Some("PL2")));
-        assert!(!same_shuffled_context(&q, None));
+        assert!(same_shuffled_context(&q, Some("PL1"), None));
+        assert!(!same_shuffled_context(&q, Some("PL2"), None));
+        assert!(!same_shuffled_context(&q, None, None));
         q.source_id = None;
-        assert!(!same_shuffled_context(&q, None));
+        assert!(!same_shuffled_context(&q, None, None));
+        // A Your Mix has no source id: the same title is the same mix (publik report e4e0836d).
+        q.source_name = Some("Your Mix 1".into());
+        assert!(same_shuffled_context(&q, None, Some("Your Mix 1")));
+        assert!(!same_shuffled_context(&q, None, Some("Your Mix 2")));
+        assert!(!same_shuffled_context(&q, None, None));
+        assert!(!same_shuffled_context(&q, Some("PL1"), Some("Your Mix 1")));
         q.source_id = Some("PL1".into());
+        assert!(!same_shuffled_context(&q, None, Some("Your Mix 1")));
         q.shuffle_orig = None;
-        assert!(!same_shuffled_context(&q, Some("PL1")));
+        assert!(!same_shuffled_context(&q, Some("PL1"), None));
     }
 
     #[test]

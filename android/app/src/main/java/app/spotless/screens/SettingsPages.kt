@@ -237,6 +237,11 @@ private fun ColumnScope.PlaybackSettings() {
     SettingsToggleRow(title = "Autoplay similar content", subtitle = "Enjoy nonstop listening. When your audio ends, we'll play you something similar.",
                       isOn = s.bool("autoplay", default = true), onChange = { s.set("autoplay", it) })
     SettingsHeader(title = "Shuffle")
+    // The desktop's "Keep shuffle on across queues" (core setting `sticky_shuffle`): on, a song
+    // picked in another playlist starts it shuffled. Android had no switch for it.
+    SettingsToggleRow(title = "Keep shuffle on across queues",
+                      subtitle = "Leave off and shuffle applies only to what's playing: opening an album or playlist afterwards plays it in order.",
+                      isOn = s.bool("sticky_shuffle"), onChange = { s.set("sticky_shuffle", it) })
     SettingsToggleRow(title = "Smart Shuffle suggestions", subtitle = "Shuffle in your own playlists adds recommendations that fit.",
                       isOn = s.smart.shuffleMode == "smart", onChange = { s.setSmart("shuffle_mode", if (it) "smart" else "standard") })
     SettingsToggleRow(title = "Allow explicit content", isOn = !s.smart.explicitFilter,
