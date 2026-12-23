@@ -879,6 +879,8 @@ internal open class UniffiVTableCallbackInterfaceSecretStore(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -929,6 +931,8 @@ fun uniffi_encore_ffi_checksum_method_encorecore_like(
 fun uniffi_encore_ffi_checksum_method_encorecore_liked_songs_json(
 ): Short
 fun uniffi_encore_ffi_checksum_method_encorecore_network_changed(
+): Short
+fun uniffi_encore_ffi_checksum_method_encorecore_network_unvalidated(
 ): Short
 fun uniffi_encore_ffi_checksum_method_encorecore_next_track(
 ): Short
@@ -1086,6 +1090,8 @@ fun uniffi_encore_ffi_fn_method_encorecore_like(`ptr`: Pointer,`songsJson`: Rust
 fun uniffi_encore_ffi_fn_method_encorecore_liked_songs_json(`ptr`: Pointer,
 ): Long
 fun uniffi_encore_ffi_fn_method_encorecore_network_changed(`ptr`: Pointer,`online`: Byte,`metered`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_encore_ffi_fn_method_encorecore_network_unvalidated(`ptr`: Pointer,`metered`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_encore_ffi_fn_method_encorecore_next_track(`ptr`: Pointer,
 ): Long
@@ -1343,6 +1349,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_encore_ffi_checksum_method_encorecore_network_changed() != 14931.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_encore_ffi_checksum_method_encorecore_network_unvalidated() != 33447.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_encore_ffi_checksum_method_encorecore_next_track() != 52034.toShort()) {
@@ -2047,10 +2056,17 @@ public interface EncoreCoreInterface {
     
     /**
      * Android only. The network changed (`ConnectivityManager.NetworkCallback`): `online` = a
-     * network with internet exists, `metered` = it is not `NET_CAPABILITY_NOT_METERED` (or Data Saver
+     * validated network exists, `metered` = it is not `NET_CAPABILITY_NOT_METERED` (or Data Saver
      * is on). Call once right after construction with the current status, then on every change.
      */
     fun `networkChanged`(`online`: kotlin.Boolean, `metered`: kotlin.Boolean)
+    
+    /**
+     * Android only. As `network_changed`, for a network that offers internet but that Android has
+     * not validated: online, until the internet itself turns out not to answer
+     * (`downloads::net::watch_unvalidated`).
+     */
+    fun `networkUnvalidated`(`metered`: kotlin.Boolean)
     
     suspend fun `nextTrack`()
     
@@ -2624,7 +2640,7 @@ open class EncoreCore: Disposable, AutoCloseable, EncoreCoreInterface
     
     /**
      * Android only. The network changed (`ConnectivityManager.NetworkCallback`): `online` = a
-     * network with internet exists, `metered` = it is not `NET_CAPABILITY_NOT_METERED` (or Data Saver
+     * validated network exists, `metered` = it is not `NET_CAPABILITY_NOT_METERED` (or Data Saver
      * is on). Call once right after construction with the current status, then on every change.
      */override fun `networkChanged`(`online`: kotlin.Boolean, `metered`: kotlin.Boolean)
         = 
@@ -2632,6 +2648,22 @@ open class EncoreCore: Disposable, AutoCloseable, EncoreCoreInterface
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_encore_ffi_fn_method_encorecore_network_changed(
         it, FfiConverterBoolean.lower(`online`),FfiConverterBoolean.lower(`metered`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Android only. As `network_changed`, for a network that offers internet but that Android has
+     * not validated: online, until the internet itself turns out not to answer
+     * (`downloads::net::watch_unvalidated`).
+     */override fun `networkUnvalidated`(`metered`: kotlin.Boolean)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_encore_ffi_fn_method_encorecore_network_unvalidated(
+        it, FfiConverterBoolean.lower(`metered`),_status)
 }
     }
     

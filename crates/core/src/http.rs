@@ -77,6 +77,18 @@ pub async fn network_reachable() -> bool {
         .is_ok()
 }
 
+/// Whether the internet answers at all: YouTube Music, or, where only YouTube is blocked, the site
+/// the updates come from.
+pub async fn internet_reachable() -> bool {
+    network_reachable().await
+        || client()
+            .head("https://github.com/")
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await
+            .is_ok()
+}
+
 /// Waits about a minute for [`network_reachable`], probing again on a backoff. Returns false if
 /// the network never came up.
 pub async fn wait_for_network() -> bool {

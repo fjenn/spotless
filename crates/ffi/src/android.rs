@@ -170,6 +170,19 @@ struct Net {
     cb: Option<NetCb>,
     /// What Kotlin last reported, replayed to a monitor that starts later.
     last: Option<(bool, bool)>,
+    /// Counts the networks reported: a watch on an earlier one stops.
+    seq: u64,
+    /// The network being watched is unvalidated, with this `metered`.
+    unvalidated: Option<bool>,
+}
+
+impl Net {
+    fn tell(&mut self, online: bool, metered: bool) {
+        self.last = Some((online, metered));
+        if let Some(cb) = &self.cb {
+            cb(online, metered);
+        }
+    }
 }
 
 fn net() -> &'static Mutex<Net> {
@@ -190,14 +203,40 @@ pub(crate) fn start_network_monitor(cb: NetCb) -> bool {
 #[uniffi::export]
 impl EncoreCore {
     /// Android only. The network changed (`ConnectivityManager.NetworkCallback`): `online` = a
-    /// network with internet exists, `metered` = it is not `NET_CAPABILITY_NOT_METERED` (or Data Saver
+    /// validated network exists, `metered` = it is not `NET_CAPABILITY_NOT_METERED` (or Data Saver
     /// is on). Call once right after construction with the current status, then on every change.
     pub fn network_changed(&self, online: bool, metered: bool) {
         let mut n = net().lock().unwrap_or_else(|e| e.into_inner());
-        n.last = Some((online, metered));
-        if let Some(cb) = &n.cb {
-            cb(online, metered);
+        n.seq += 1;
+        n.unvalidated = None;
+        n.tell(online, metered);
+    }
+
+    /// Android only. As `network_changed`, for a network that offers internet but that Android has
+    /// not validated: online, until the internet itself turns out not to answer
+    /// (`downloads::net::watch_unvalidated`).
+    pub fn network_unvalidated(&self, metered: bool) {
+        let mut n = net().lock().unwrap_or_else(|e| e.into_inner());
+        if n.unvalidated == Some(metered) {
+            return; // The same network again (its signal strength changed): the watch runs on.
         }
+        n.seq += 1;
+        n.unvalidated = Some(metered);
+        n.tell(true, metered);
+        let seq = n.seq;
+        drop(n);
+        let current = move || net().lock().unwrap_or_else(|e| e.into_inner()).seq == seq;
+        let tell = move |online| {
+            let mut n = net().lock().unwrap_or_else(|e| e.into_inner());
+            if n.seq == seq {
+                n.tell(online, metered);
+            }
+        };
+        encore_core::rt::spawn(encore_core::downloads::net::watch_unvalidated(
+            current,
+            tell,
+            encore_core::http::internet_reachable,
+        ));
     }
 }
 

@@ -121,6 +121,8 @@ private class CoreOnTheOtherSide(val mock: MockCoreClient) : EncoreCore(NoPointe
         mock.withLock { mock.fs.dlNetwork = mock.fs.dlNetwork.copy(online = online, metered = metered) }
         runBlocking { mock.downloadsSetSettings(DownloadSettingsPatch()) }
     }
+    /// The real core says online here, then asks the internet itself (`watch_unvalidated`, tested in Rust).
+    override fun networkUnvalidated(metered: Boolean) = networkChanged(true, metered)
 }
 
 @RunWith(RobolectricTestRunner::class)
