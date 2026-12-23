@@ -500,6 +500,7 @@ fun SearchFocusView() {
         if (c == null) return null
         return when (c.kind) {
             "offline" -> "You're offline. Showing results from your library and downloads."
+            "unreachable" -> "Can't reach YouTube right now. Showing results from your library and downloads."
             "library" -> "Showing results from your library"
             else -> if (c.query.lowercase() == query.lowercase()) null else "Showing results for ${c.query}"
         }

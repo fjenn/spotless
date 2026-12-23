@@ -377,6 +377,7 @@
 	function correctionText(c: api.SearchCorrection | undefined): string | null {
 		if (!c) return null;
 		if (c.kind === 'offline') return "You're offline. Showing results from your library and downloads.";
+		if (c.kind === 'unreachable') return "Can't reach YouTube right now. Showing results from your library and downloads.";
 		if (c.kind === 'library') return `Showing results from your library for “${c.original}”`;
 		return null;
 	}

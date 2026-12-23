@@ -489,6 +489,7 @@ struct SearchFocusView: View {
         guard let c else { return nil }
         switch c.kind {
         case "offline": return "You're offline. Showing results from your library and downloads."
+        case "unreachable": return "Can't reach YouTube right now. Showing results from your library and downloads."
         case "library": return "Showing results from your library"
         default: return c.query.lowercased() == query.lowercased() ? nil : "Showing results for \(c.query)"
         }

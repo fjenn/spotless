@@ -2138,7 +2138,7 @@ export const searchBlendArtistTop = (query: string, songs: SongItem[], artist: s
 
 /** Why the results answer something other than what was typed. */
 export interface SearchCorrection {
-	kind: 'spelling' | 'completion' | 'relaxed' | 'library' | 'offline';
+	kind: 'spelling' | 'completion' | 'relaxed' | 'library' | 'offline' | 'unreachable';
 	/** What the results answer. */
 	query: string;
 	/** What was typed. */
