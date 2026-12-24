@@ -1733,7 +1733,13 @@ export function initApp(mini = false): () => void {
 			// Longer than a normal error toast: the player sits at 0:00 with nothing else saying
 			// why, and a resolve that tried every client can land after the user has looked away
 			// (a Windows test read the screen 10 s after pressing play and saw nothing).
-			kitToast.fail(msg, "Couldn't play this song", { duration: 12000 });
+			const offerSignIn =
+				!auth.account?.signedIn &&
+				/sign in to youtube music/i.test(msg);
+			kitToast.fail(msg, "Couldn't play this song", {
+				duration: 12000,
+				...(offerSignIn ? { action: { label: 'Sign in', onClick: () => startSignIn() } } : {})
+			});
 		}),
 		api.onPlaybackNotice((msg) => toast(msg)), // auto-skipped an unplayable track
 		api.onCoverError((msg) => kitToast.fail(msg, "Couldn't change the cover")), // playlist artwork YouTube wouldn't take

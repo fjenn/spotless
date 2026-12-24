@@ -88,7 +88,7 @@ pub enum ResolveError {
     /// Distinct from `AllClientsFailed` because the user can fix this one: some networks and
     /// regions get `LOGIN_REQUIRED` from every anonymous client, and signing in is the whole fix
     /// (issue #292).
-    #[error("YouTube would not serve {0} without an account. Sign in from the account menu.")]
+    #[error("YouTube wants you to sign in before it plays this. Sign in to YouTube Music, or pause your VPN if you use one.")]
     SignInRequired(String),
     /// A local file that was in the library but is no longer on disk (context: local.rs).
     #[error("this file is no longer on your disk: {0}")]
@@ -110,7 +110,8 @@ pub enum ResolveError {
 
 /// What the user is told when YouTube is refusing requests, and when playback stops after
 /// [`crate::state::MAX_FAILURE_STREAK`] tracks in a row would not resolve.
-pub const REFUSED_MESSAGE: &str = "Can't reach YouTube right now. Try again in a moment.";
+pub const REFUSED_MESSAGE: &str =
+    "YouTube isn't playing songs for you right now. If you use a VPN, pause it, then try again in a moment.";
 
 impl ResolveError {
     /// Would every other track in the queue fail this way too? A caller deciding whether to skip
@@ -211,6 +212,27 @@ fn is_verdict(p: &innertube::models::player::PlayabilityStatus) -> bool {
     !p.is_ok() && !p.reason.as_deref().is_some_and(crate::import::is_bot_check)
 }
 
+/// Did YouTube ask for an account or a bot check? Bot checks arrive as either
+/// `LOGIN_REQUIRED` or `UNPLAYABLE` with a localized bot-check reason.
+fn asks_for_login(p: &innertube::models::player::PlayabilityStatus) -> bool {
+    p.status == "LOGIN_REQUIRED"
+        || (!p.is_ok() && p.reason.as_deref().is_some_and(crate::import::is_bot_check))
+}
+
+/// Stream fallback order for one resolve call. When the user is signed in to their own YouTube
+/// account and WEB_REMIX plus the anonymous fallbacks fail (common on VPN or flagged IPs), try
+/// TVHTML5 with that session before giving up: it supports login and needs no Web PoToken.
+fn fallback_order(is_upload: bool, logged_in: bool) -> Vec<&'static str> {
+    if is_upload {
+        return UPLOAD_FALLBACK_ORDER.to_vec();
+    }
+    let mut order = STREAM_FALLBACK_ORDER.to_vec();
+    if logged_in && !order.contains(&"TVHTML5") {
+        order.push("TVHTML5");
+    }
+    order
+}
+
 /// One attempt's outcome for the failure log: `CLIENT: STATUS (reason)`.
 fn playability_note(client: &str, p: &innertube::models::player::PlayabilityStatus) -> String {
     format!("{client}: {} ({})", p.status, p.reason.as_deref().unwrap_or(""))
@@ -279,8 +301,7 @@ impl Orchestrator {
         let visitor = self.it.visitor_data();
         // An upload only streams to an authenticated client, so it gets its own chain and never
         // falls through to the anonymous ones (context: clients::UPLOAD_FALLBACK_ORDER, issue #71).
-        let order: &[&str] =
-            if is_upload { &UPLOAD_FALLBACK_ORDER } else { &STREAM_FALLBACK_ORDER };
+        let order = fallback_order(is_upload, logged_in);
         // Without the uploads-playlist context YouTube hands back upload URLs that expire in about
         // 32 seconds (Metrolist PR #3857). Harmless for ordinary tracks, so scoped to uploads.
         let playlist_id = is_upload.then_some("MLPT");
@@ -417,7 +438,7 @@ impl Orchestrator {
         // block from a bot check.
         let mut login_wanted = false;
         if let Some(r) = main_resp.as_ref().filter(|_| !main_ok) {
-            login_wanted = r.playability_status.status == "LOGIN_REQUIRED";
+            login_wanted = asks_for_login(&r.playability_status);
             crate::import::note_playability(r.playability_status.reason.as_deref());
             // Without a PoToken WEB_REMIX answers UNPLAYABLE ("The page needs to be reloaded")
             // for every video (the iPhone, always): that says nothing about this one.
@@ -523,7 +544,7 @@ impl Orchestrator {
                 match answered {
                     Ok(r) if r.playability_status.is_ok() => (key.to_owned(), r),
                     Ok(r) => {
-                        login_wanted |= r.playability_status.status == "LOGIN_REQUIRED";
+                        login_wanted |= asks_for_login(&r.playability_status);
                         crate::import::note_playability(r.playability_status.reason.as_deref());
                         verdict |= is_verdict(&r.playability_status);
                         notes.push(playability_note(key, &r.playability_status));
@@ -806,6 +827,7 @@ impl Orchestrator {
                 // Its panic on a page with no visitor data (#564) is `RustyPipe`, not an answer:
                 // that page is a consent or bot interstitial, never a verdict on the video.
                 let reached = reached || e.answered();
+                let login_wanted = login_wanted || rustypipe_wants_login(&e);
                 let verdict = verdict || rustypipe_verdict(&e);
                 Err(fail(&notes, nothing_played(video_id, logged_in, login_wanted, reached, verdict)))
             }
@@ -1206,6 +1228,14 @@ fn rustypipe_verdict(e: &rustypipe_fallback::FallbackError) -> bool {
     }
 }
 
+/// Did rustypipe hit YouTube's bot check (which asks the user to sign in)?
+fn rustypipe_wants_login(e: &rustypipe_fallback::FallbackError) -> bool {
+    matches!(
+        e,
+        rustypipe_fallback::FallbackError::Unavailable(msg) if crate::import::is_bot_check(msg)
+    )
+}
+
 fn is_high(f: &Format) -> bool {
     f.audio_quality.as_deref() == Some("AUDIO_QUALITY_HIGH")
 }
@@ -1451,3 +1481,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod refused_rules;
