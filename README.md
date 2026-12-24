@@ -3,14 +3,14 @@
 </p>
 
 <p align="center">
-  A free music app for Mac and iPhone. Songs, podcasts and audiobooks,
+  A free music app for Mac, Windows, Linux, iPhone and Android. Songs, podcasts and audiobooks,
   with no ads, no account and no tracking. Open source.
 </p>
 
 <p align="center">
   <a href="https://github.com/fjenn/spotless/releases/latest"><img src="https://img.shields.io/github/v/release/fjenn/spotless?style=flat-square&label=release&labelColor=1b1b20&color=FF2D7A" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-FF2D7A?style=flat-square&labelColor=1b1b20" alt="License: GPL-3.0"></a>
-  <img src="https://img.shields.io/badge/macOS_13.3+_·_iOS_17+-FF2D7A?style=flat-square&labelColor=1b1b20&label=platform" alt="macOS 13.3 or later, iOS 17 or later">
+  <img src="https://img.shields.io/badge/macOS_·_Windows_·_Linux_·_iOS_·_Android-FF2D7A?style=flat-square&labelColor=1b1b20&label=platform" alt="macOS, Windows, Linux, iOS, and Android">
 </p>
 
 <p align="center">
@@ -20,7 +20,10 @@
 <div align="center">
 
 <sub>Apple silicon and Intel, signed and notarized, updates itself.
-&nbsp;·&nbsp; <b>iPhone:</b> not on the App Store; <a href="#install-on-iphone">sideload it</a> with AltStore, SideStore or Sideloadly.</sub><br>
+&nbsp;·&nbsp; <b>Windows:</b> <a href="https://github.com/fjenn/spotless/releases/latest/download/Spotless-Setup.exe">Download Spotless-Setup.exe</a> (<a href="#install-on-windows">notes</a>)
+&nbsp;·&nbsp; <b>Linux:</b> <a href="#install-on-linux">AppImage, .deb, .rpm</a><br>
+<b>iPhone:</b> not on the App Store; <a href="#install-on-iphone">sideload it</a> with AltStore, SideStore or Sideloadly.
+&nbsp;·&nbsp; <b>Android:</b> <a href="https://github.com/fjenn/spotless/releases/latest/download/Spotless-android.apk">Download Spotless-android.apk</a> (<a href="#install-on-android">notes</a>)</sub><br>
 <sub>[Website][website] &nbsp;·&nbsp; [Support][support] &nbsp;·&nbsp; [All releases][releases]
 &nbsp;·&nbsp; [Report a bug][bug]</sub>
 
@@ -81,8 +84,9 @@ Linux builds are not signed; check the download against `SHA256SUMS` on the same
 
 ## Install on Windows
 
-Early release for Windows 10 and 11 (x64). Download `Spotless-Setup.exe` from the
-[latest release](https://github.com/fjenn/spotless/releases/latest) and run it.
+Early release for Windows 10 and 11 (x64). Download
+[`Spotless-Setup.exe`](https://github.com/fjenn/spotless/releases/latest/download/Spotless-Setup.exe)
+(or pick it from the [latest release](https://github.com/fjenn/spotless/releases/latest)) and run it.
 
 The installer is not code-signed yet (signing is being set up), so Windows SmartScreen shows
 "Windows protected your PC": choose **More info**, then **Run anyway**. Check the download against
