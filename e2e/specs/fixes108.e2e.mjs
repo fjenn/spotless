@@ -144,7 +144,9 @@ describe('1.0.8 fixes', () => {
 			await sleep(350);
 		}
 		await type('Daft Punk');
-		await until(has('Daft Punk'), { timeout: 30_000, msg: 'the last search' });
+		// The artist's card, not just the words somewhere on the page.
+		await until(async () => /Daft Punk\s+Artist/.test(await main()), { timeout: 30_000, msg: 'the last search' });
+		assert.ok(!/(Abba|Coldplay|Eminem|Rihanna)\s+Artist/i.test(await main()), 'an earlier search is listed');
 		await shot('typed-over');
 	});
 

@@ -106,7 +106,7 @@
 			const o = await overview(query).catch(() => null);
 			if (my !== seq || query !== q) return;
 			if (o && !libraryOnly(o)) run(query, true);
-			else askAgain(query, my, Math.min(wait * 2, 30_000));
+			else askAgain(query, my, Math.min(wait * 2, 300_000));
 		}, wait);
 	}
 
@@ -124,7 +124,7 @@
 			const marked = await markSkips(o.songs);
 			if (my !== seq) return;
 			ov = { ...o, songs: marked };
-			if (libraryOnly(o)) askAgain(query, my, 3_000);
+			if (libraryOnly(o)) askAgain(query, my, 5_000);
 			else putCached(`search:v3:${query}`, ov);
 			void lyrP.then((l) => applyLyrics(query, my, l, o.songs));
 			if (!o.podsPending) {
@@ -253,7 +253,7 @@
 			const p = await api.searchPage(chip.query, filter as api.SearchChip, undefined).catch(() => null);
 			if (chip?.key !== key) return;
 			const kind = p?.correction?.kind;
-			if (!p || kind === 'unreachable' || kind === 'offline') return askChipAgain(key, Math.min(wait * 2, 30_000));
+			if (!p || kind === 'unreachable' || kind === 'offline') return askChipAgain(key, Math.min(wait * 2, 300_000));
 			chip = { key, query: chip.query, rows: [], loading: false, failed: false, started: false };
 			void loadMore();
 		}, wait);
@@ -289,7 +289,7 @@
 				if (!token) break;
 			}
 			const kind = chip?.correction?.kind;
-			if (kind === 'unreachable' || kind === 'offline') askChipAgain(key, 3_000);
+			if (kind === 'unreachable' || kind === 'offline') askChipAgain(key, 5_000);
 			else putCached(`search:chip:${key}`, $state.snapshot(chip));
 		} catch {
 			if (chip?.key === key) chip.failed = true;

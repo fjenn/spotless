@@ -266,10 +266,10 @@ struct SearchFocusView: View {
                 overviewFor = query
                 results = o.results
                 // Only the library answered: keep asking, and show YouTube's answer once it is there.
-                var wait: UInt64 = 3
+                var wait: UInt64 = 5
                 while o.libraryOnly {
                     try await Task.sleep(nanoseconds: wait * 1_000_000_000)
-                    wait = min(wait * 2, 30)
+                    wait = min(wait * 2, 300)
                     guard let again = try? await app.core.searchOverview(query: query), !again.libraryOnly else { continue }
                     guard !Task.isCancelled else { return }
                     o = again
@@ -529,12 +529,12 @@ struct SearchFocusView: View {
         }
         // Asked again by itself while there is no answer, or only the library's.
         func libraryOnly(_ c: SearchCorrection?) -> Bool { c?.kind == "unreachable" || c?.kind == "offline" }
-        var wait: UInt64 = 3
+        var wait: UInt64 = 5
         await loadMore(first: true)
         while !Task.isCancelled, !chipStarted || libraryOnly(chipCorrection) {
             try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
             guard !Task.isCancelled else { return }
-            wait = min(wait * 2, 30)
+            wait = min(wait * 2, 300)
             if chipStarted {
                 guard let p = try? await app.core.searchPage(query: query, filter: f, continuation: nil), !libraryOnly(p.correction) else { continue }
                 guard !Task.isCancelled else { return }

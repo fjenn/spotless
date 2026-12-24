@@ -453,12 +453,13 @@ fun SearchFocusView() {
             chipCorrection = o.correction; chipStarted = true
             return
         }
-        // Asked again by itself while there is no answer, or only the library's.
-        var wait = 3_000L
+        // Asked again by itself while there is no answer, or only the library's. Ever more rarely: one
+        // search is a burst of requests, and YouTube's bot check lasts longer the more it gets.
+        var wait = 5_000L
         loadMore(first = true)
         while (!chipStarted || (chipCorrection?.kind == "unreachable" || chipCorrection?.kind == "offline")) {
             delay(wait)
-            wait = min(wait * 2, 30_000L)
+            wait = min(wait * 2, 300_000L)
             if (chipStarted) {
                 val p = tryOrNull { app.core.searchPage(query = query, filter = f, continuation = null) } ?: continue
                 if (p.correction?.kind == "unreachable" || p.correction?.kind == "offline") continue
@@ -717,10 +718,10 @@ fun SearchFocusView() {
                 overviewFor = q
                 results = o.results
                 // Only the library answered: keep asking, and show YouTube's answer once it is there.
-                var wait = 3_000L
+                var wait = 5_000L
                 while (o.libraryOnly) {
                     delay(wait)
-                    wait = min(wait * 2, 30_000L)
+                    wait = min(wait * 2, 300_000L)
                     val again = tryOrNull { app.core.searchOverview(query = q) } ?: continue
                     if (again.libraryOnly) continue
                     o = again
