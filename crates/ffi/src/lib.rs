@@ -297,7 +297,8 @@ impl EncoreCore {
     pub async fn invoke(&self, cmd: String, args_json: String) -> R<String> {
         let st = self.state.clone();
         let args = invoke::Args::parse(&args_json)?;
-        on_rt(async move { to_json(&invoke::dispatch(&st, &cmd, args).await?) }).await
+        // Boxed: the app's thread that starts it has a 512 KB stack on the iPhone.
+        on_rt(Box::pin(async move { to_json(&invoke::dispatch(&st, &cmd, args).await?) })).await
     }
 
     // ── audio output (PlaybackBridge, plan §2.3) ────────────────────────────────────────────────

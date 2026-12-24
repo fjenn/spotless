@@ -37,10 +37,13 @@ actor ArtworkCache {
         if let t = inflight[url] { return await t.value }
         let session = self.session
         let t = Task<UIImage?, Never> {
+            func saved() -> UIImage? {
+                SavedArt.path(url).flatMap { UIImage(contentsOfFile: $0) }?.preparingForDisplay()
+            }
             // A picked playlist cover is a local file path (`set_playlist_cover`, stream ios-p2).
             guard let u = url.hasPrefix("/") ? URL(fileURLWithPath: url) : URL(string: url),
-                  let (data, _) = try? await session.data(from: u) else { return nil }
-            return UIImage(data: data)?.preparingForDisplay()
+                  let (data, _) = try? await session.data(from: u) else { return saved() }
+            return UIImage(data: data)?.preparingForDisplay() ?? saved()
         }
         inflight[url] = t
         let img = await t.value
@@ -125,6 +128,30 @@ func sizedArt(_ url: String?, _ px: Int) -> String? {
         return url.replacingCharacters(in: r, with: "=s\(px)")
     }
     return url
+}
+
+/// The covers saved with downloads, for when the network has none to give: a downloaded song then
+/// keeps its cover in the app, on the lock screen and in the Dynamic Island. Set from the downloads
+/// snapshot (`art`), whose URLs come in another size than the views ask for.
+enum SavedArt {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var files: [String: String] = [:]
+
+    static func set(_ art: [String: String]) {
+        let m = Dictionary(art.map { (key($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
+        lock.withLock { files = m }
+    }
+    static func path(_ url: String) -> String? { let k = key(url); return lock.withLock { files[k] } }
+
+    /// The picture whatever its size: Google's covers carry it after the last "=", a video's
+    /// thumbnail is any of the files under its id.
+    static func key(_ url: String) -> String {
+        if let r = url.range(of: #"ytimg\.com/vi(_webp)?/[^/]+"#, options: .regularExpression) {
+            return "vi/" + url[r].split(separator: "/").last!
+        }
+        if let r = url.range(of: #"=[wsh]\d+[^/=]*$"#, options: .regularExpression) { return String(url[..<r.lowerBound]) }
+        return url
+    }
 }
 
 /// Square (or circular) cover with a placeholder; loads through `ArtworkCache`.

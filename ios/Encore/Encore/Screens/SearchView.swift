@@ -170,12 +170,16 @@ struct SearchFocusView: View {
     @State private var results: SearchResults?
     // stream: search2 — the All view (`search_overview`) and the open chip's endless list.
     @State private var overview: SearchOverview?
+    /// The query `overview` answers: results of the one before never pass for this one's.
+    @State private var overviewFor = ""
     @State private var chipItems: [BrowseItem] = []
     @State private var chipEpisodes: [PodcastEpisode] = []
     @State private var chipQuery = ""
     @State private var chipNext: String?
     @State private var chipStarted = false
     @State private var chipLoading = false
+    /// Counts the lists started: a page asked for by an earlier one neither lands nor holds this one up.
+    @State private var chipRun = 0
     @State private var chipCorrection: SearchCorrection?
     @State private var chipTryThese: SearchTryThese?
     /// stream: audiobooks — the best book matches, at the end of the Top list.
@@ -245,19 +249,33 @@ struct SearchFocusView: View {
             loadRecents()
         }
         .task(id: "\(query)#\(retry)") {
-            guard !query.isEmpty else { results = nil; failed = false; return }
+            guard !query.isEmpty else { results = nil; overview = nil; failed = false; return }
             try? await Task.sleep(nanoseconds: 180_000_000)
             guard !Task.isCancelled else { return }
             lyricTop = nil
             interacted = false
+            // Another query: the old results go now, not when (or if) the new ones arrive.
+            if overviewFor != query { results = nil; overview = nil }
+            failed = false
             // Songs by their words: alongside, never in front (empty at once unless it reads like lyrics).
             async let lyrics = app.core.searchLyrics(query: query)
             do {
-                let o = try await app.core.searchOverview(query: query)
+                var o = try await app.core.searchOverview(query: query)
                 guard !Task.isCancelled else { return }
                 overview = o
+                overviewFor = query
                 results = o.results
-                failed = false
+                // Only the library answered: keep asking, and show YouTube's answer once it is there.
+                var wait: UInt64 = 3
+                while o.libraryOnly {
+                    try await Task.sleep(nanoseconds: wait * 1_000_000_000)
+                    wait = min(wait * 2, 30)
+                    guard let again = try? await app.core.searchOverview(query: query), !again.libraryOnly else { continue }
+                    guard !Task.isCancelled else { return }
+                    o = again
+                    overview = o
+                    results = o.results
+                }
                 let l = (try? await lyrics) ?? []
                 guard !l.isEmpty, !Task.isCancelled,
                       let b = try? await app.core.searchBlendLyrics(query: query, songs: o.songs, lyric: l, interacted: interacted,
@@ -396,6 +414,7 @@ struct SearchFocusView: View {
                             ForEach(rows, id: \.self) { item in
                                 ResultRow(item: item) { open(item) }
                             }
+                            if results == nil { ForEach(0..<8, id: \.self) { _ in skeletonRow } }
                             if let t = overview?.tryThese { tryTheseRows(t) }
                         } else if chipFilter == "videos" {
                             ForEach(Array(chipVideos.enumerated()), id: \.element.id) { i, v in
@@ -498,34 +517,49 @@ struct SearchFocusView: View {
     /// A chip opened (or the query changed under it): its first page; Songs starts from the All
     /// view's page and token.
     private func startChip() async {
+        chipRun += 1; chipLoading = false; chipQuery = query
         chipItems = []; chipEpisodes = []; chipVideos = []; chipNext = nil; chipStarted = false; chipCorrection = nil; chipTryThese = nil
         guard let f = chipFilter, !query.isEmpty else { return }
         try? await Task.sleep(nanoseconds: 200_000_000)
         guard !Task.isCancelled else { return }
-        if f == "songs", let o = overview, !o.songs.isEmpty {
+        if f == "songs", let o = overview, overviewFor == query, !o.songs.isEmpty {
             chipQuery = o.query; chipItems = o.songs.map(\.card); chipNext = o.songsContinuation
             chipCorrection = o.correction; chipStarted = true
             return
         }
-        chipQuery = query
-        await loadMore()
+        // Asked again by itself while there is no answer, or only the library's.
+        func libraryOnly(_ c: SearchCorrection?) -> Bool { c?.kind == "unreachable" || c?.kind == "offline" }
+        var wait: UInt64 = 3
+        await loadMore(first: true)
+        while !Task.isCancelled, !chipStarted || libraryOnly(chipCorrection) {
+            try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            wait = min(wait * 2, 30)
+            if chipStarted {
+                guard let p = try? await app.core.searchPage(query: query, filter: f, continuation: nil), !libraryOnly(p.correction) else { continue }
+                guard !Task.isCancelled else { return }
+                chipItems = []; chipEpisodes = []; chipVideos = []; chipNext = nil; chipStarted = false; chipCorrection = nil; chipTryThese = nil
+            }
+            await loadMore(first: true)
+        }
     }
 
-    /// The chip's next page (`search_page`), deduplicated.
-    private func loadMore() async {
-        guard let f = chipFilter, !chipLoading, !chipStarted || chipNext != nil else { return }
+    /// The chip's next page (`search_page`), deduplicated. Only `startChip` asks for the `first`:
+    /// the loading rows show before the list has its new query, and used to fetch the old one's.
+    private func loadMore(first: Bool = false) async {
+        guard let f = chipFilter, !chipLoading, first != chipStarted, !chipStarted || chipNext != nil else { return }
         chipLoading = true
-        defer { chipLoading = false }
-        let asked = query
+        let run = chipRun
+        defer { if run == chipRun { chipLoading = false } }
         // stream: audiobooks — LibriVox books, one page (`audiobook_search`).
         if f == "audiobooks" {
             let books = (try? await app.core.audiobookSearch(query: query)) ?? []
-            guard asked == query, chipFilter == f else { return }
+            guard run == chipRun else { return }
             chipItems = books.map(\.card); chipQuery = query; chipNext = nil; chipStarted = true
             return
         }
-        guard let p = try? await app.core.searchPage(query: chipQuery.isEmpty ? query : chipQuery, filter: f, continuation: chipStarted ? chipNext : nil),
-              asked == query, chipFilter == f else { return }
+        guard let p = try? await app.core.searchPage(query: chipQuery, filter: f, continuation: chipStarted ? chipNext : nil),
+              run == chipRun else { return }
         if !chipStarted { chipQuery = p.query; chipCorrection = p.correction; chipTryThese = p.tryThese; chipStarted = true }
         let have = Set(chipItems.map(\.id) + chipEpisodes.map(\.id) + chipVideos.map(\.id))
         if f == "videos" { chipVideos += p.songs.filter { !have.contains($0.videoId) } }

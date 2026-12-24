@@ -1,3 +1,13 @@
+## Spotless 1.0.8
+
+- Search on iPhone and Android: changing your search with a filter on (Songs, Artists, ...) could keep showing the previous search's results. It now always shows the new search.
+- Search everywhere: old results go away as soon as you search for something else, with loading rows until the new ones are there. Searches you typed over are dropped, so they no longer hold up the next one, and when YouTube can't be reached Spotless keeps trying and shows the results by itself once it can.
+- Android: with animations turned off (a battery saver, "Remove animations"), the app stopped reacting to taps once a song had been played. Fixed.
+- iPhone and Android: downloaded songs keep their cover without a network, in the app, on the lock screen and in the notification (#8).
+- Mac, Windows and Linux: playlists you made yourself can be downloaded, from their page and their menu. Thanks to akritagrawal-stack (#15).
+- When YouTube asks for a sign-in before it plays a song, often on a VPN, Spotless now says so, with a Sign in button on Mac, Windows and Linux. Signed in, it also tries one more way to play the song. Thanks to akritagrawal-stack (#17).
+- Mac, Windows and Linux: the title of an album or playlist could flicker between two sizes at the top of the page (#6).
+
 ## Spotless 1.0.7
 
 - Shuffle: picking a song in a shuffled Your Mix keeps the rest shuffled. Fixed on Mac, Windows, Linux, iPhone and Android. On Android, Settings now has the "Keep shuffle on across queues" switch too. Thanks to Blueturboguy07 (#9).

@@ -63,6 +63,32 @@ final class FlowTests: E2ECase {
         XCTAssertTrue(el("mini-player-text").exists)
     }
 
+    /// A new search under an open filter used to list the old search's rows for good, when it came in
+    /// one go (a tapped suggestion).
+    func test03b_NewSearchUnderAnOpenFilter() {
+        // Every part of a row carries its identifier; the texts are the title and the subtitle.
+        func first() -> String {
+            let texts = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'result-row' AND label != ''"))
+            return (0..<2).map { texts.element(boundBy: $0) }.filter(\.exists).map(\.label).joined(separator: " ")
+        }
+        func expect(_ wanted: String, _ what: String) {
+            let deadline = Date().addingTimeInterval(12)
+            while Date() < deadline && !first().localizedCaseInsensitiveContains(wanted) { pause(0.4) }
+            pause(1.5)
+            shot("filter-\(what)")
+            XCTAssertTrue(first().localizedCaseInsensitiveContains(wanted), "\(what) lists \(first())")
+        }
+        launch(reset: true)
+        search("Queen", chip: "Artists")
+        expect("Queen", "typed")
+        let stoneAge = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'search-suggestion' AND label CONTAINS[c] 'stone age'")).firstMatch
+        tap(stoneAge, "the suggestion")
+        expect("Stone Age", "suggestion")
+        // Cleared and typed again, the filter still open.
+        search("Metallica")
+        expect("Metallica", "retyped")
+    }
+
     // MARK: 04 Artist → top song → follow
 
     func test04_ArtistPlayTopSongFollow() {

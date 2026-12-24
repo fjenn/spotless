@@ -6,10 +6,14 @@ import type { SearchOverview } from '$lib/api';
 import { getCached, putCached } from '$lib/pagecache';
 import { sharedByKey } from '$lib/lastwins';
 
+/** YouTube could not be asked: the rows are the library's. Shown, never kept. */
+export const libraryOnly = (o: SearchOverview) =>
+	o.correction?.kind === 'unreachable' || o.correction?.kind === 'offline';
+
 const key = (q: string) => `search:ov:${q}`;
 const fetchOnce = sharedByKey((q) =>
 	api.searchOverview(q, false).then((o) => {
-		putCached(key(q), o);
+		if (!libraryOnly(o)) putCached(key(q), o);
 		return o;
 	})
 );

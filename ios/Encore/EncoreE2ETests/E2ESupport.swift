@@ -265,5 +265,10 @@ class E2ECase: XCTestCase {
         field.typeText(text)
     }
 
+    /// A picture of the screen as it is, next to the failure shots.
+    func shot(_ name: String) {
+        guard let dir = ProcessInfo.processInfo.environment["E2E_SHOTS"] else { return }
+        try? app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
+    }
     func pause(_ secs: Double) { RunLoop.current.run(until: Date().addingTimeInterval(secs)) }
 }

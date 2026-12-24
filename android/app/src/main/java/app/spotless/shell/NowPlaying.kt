@@ -188,8 +188,10 @@ fun NowPlayingCover() {
         }
         Box(
             Modifier.fillMaxSize()
-                // Reduce Motion: Now Playing fades in place instead of sliding up.
-                .offset { IntOffset(0, if (reduceMotion) (if (open) max(0f, drag.value).roundToInt() else 0)
+                // Reduce Motion: Now Playing fades in place instead of sliding up. Once away it waits below
+                // the screen all the same: invisible is not enough, it would take every touch meant for
+                // the app under it (animations are off with battery savers and "Remove animations").
+                .offset { IntOffset(0, if (reduceMotion) (if (open) max(0f, drag.value).roundToInt() else if (away.value < 1f) 0 else hPx.roundToInt())
                                        else (max(0f, drag.value) + (hPx - max(0f, drag.value)) * away.value).roundToInt()) }
                 .drawWithContent { if (away.value < 1f) drawContent() }
                 .then(if (reduceMotion) Modifier.alpha(1f - away.value) else Modifier)

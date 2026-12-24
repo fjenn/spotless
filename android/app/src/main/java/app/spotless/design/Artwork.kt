@@ -30,7 +30,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.intercept.Interceptor
+import coil3.request.ErrorResult
+import coil3.request.ImageResult
 import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
 import coil3.request.ImageRequest
@@ -42,6 +46,33 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+
+/**
+ * The covers saved with downloads, for when the network has none to give: a downloaded song then
+ * keeps its cover in the app and in the media notification. Set from the downloads snapshot
+ * (`art`), whose URLs come in another size than the views ask for.
+ */
+object SavedArt : Interceptor {
+    @Volatile private var files: Map<String, String> = emptyMap()
+    private val video = Regex("ytimg\\.com/vi(?:_webp)?/([^/]+)")
+    private val size = Regex("=[wsh]\\d+[^/=]*$")
+
+    fun set(art: Map<String, String>) { files = art.entries.associate { key(it.key) to it.value } }
+    fun path(url: String): String? = files[key(url)]
+
+    /** The picture whatever its size: Google's covers carry it after the last "=", a video's thumbnail is any of the files under its id. */
+    fun key(url: String): String = video.find(url)?.let { "vi/" + it.groupValues[1] } ?: url.replace(size, "")
+
+    override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
+        val r = chain.proceed()
+        if (r !is ErrorResult) return r
+        val file = (chain.request.data as? String)?.let { path(it) } ?: return r
+        return chain.withRequest(chain.request.newBuilder().data(File(file)).build()).proceed()
+    }
+
+    /** Every cover goes through the one image loader: put this in it, once, before the first is asked for. */
+    fun install() = SingletonImageLoader.setSafe { ImageLoader.Builder(it).components { add(SavedArt) }.build() }
+}
 
 object ArtworkCache {
     /** Snapshot tests and the gallery: deterministic covers drawn from the URL instead of the network. */

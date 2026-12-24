@@ -36,6 +36,7 @@ import app.spotless.core.SleepState
 import app.spotless.core.SmartSettings
 import app.spotless.core.SmartShuffleState
 import app.spotless.core.SongItem
+import app.spotless.design.SavedArt
 import app.spotless.core.VolumeLevel
 import app.spotless.core.YouTubeAccount
 import app.spotless.core.YouTubeCookies
@@ -144,6 +145,7 @@ class DownloadStore(val core: CoreClient) {
     suspend fun refresh() {
         val s = tryOrNull { core.downloadsSnapshot() } ?: return
         snapshot = s
+        SavedArt.set(s.art ?: emptyMap())
         done = s.done.toSet()
         active = firstByVideoId(s.active)
         noteOffline()

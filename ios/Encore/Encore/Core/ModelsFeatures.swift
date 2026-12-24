@@ -354,6 +354,8 @@ struct DownloadsSnapshot: Codable {
     var network: DownloadNetwork
     var dir: String
     var quality: String // HIGH | LOW
+    /// Cover URL → the file saved with the download.
+    var art: [String: String]?
     static let empty = DownloadsSnapshot(collections: [], count: 0, bytes: 0, queued: 0, failed: 0, done: [], active: [],
                                          network: DownloadNetwork(online: true, metered: false, offline: false, offlineMode: false, allowMetered: false, paused: false),
                                          dir: "", quality: "HIGH")
@@ -466,6 +468,8 @@ struct SearchOverview: Codable {
     var topShow: Int?
     var podcastsFirst: Bool
     var tryThese: SearchTryThese?
+    /// YouTube could not be asked: these rows are the library's.
+    var libraryOnly: Bool { correction?.kind == "unreachable" || correction?.kind == "offline" }
 }
 
 /// One page of a chip; ask for the next with `continuation` and the same `query`.

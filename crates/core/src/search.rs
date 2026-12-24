@@ -24,13 +24,17 @@
 //! The network steps go through [`Backend`], so the benchmark (`search_bench`) replays recorded
 //! answers through exactly this code.
 
+use std::collections::VecDeque;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use innertube::search::{Page, SpellFix};
 use innertube::{BrowseItem, SearchFilter, SearchResults, SongItem};
 use serde::{Deserialize, Serialize};
+
+use tokio::sync::oneshot;
 
 use crate::podcasts::{self, Episode, Show};
 use crate::state::AppState;
@@ -853,9 +857,69 @@ pub async fn search_overview(
     query: String,
     record_history: bool,
 ) -> Result<SearchOverview, String> {
-    let mut ov = overview_rows(state, query, record_history).await?;
+    let mut ov = OVERVIEWS.run(Box::pin(overview_rows(state, query, record_history))).await??;
     ov.dropdown = dropdown_order(&ov).into_iter().map(DropRow::from).collect();
     Ok(ov)
+}
+
+/// How long YouTube may take over a whole search, retries included, before the library answers for
+/// it. The transport's last attempt alone may wait 60 s; nobody watches an empty screen that long,
+/// and the apps ask again by themselves after a library answer.
+const SEARCH_BUDGET: Duration = Duration::from_secs(20);
+
+/// The error of a search that newer ones replaced. Nobody is waiting for its answer.
+pub const SUPERSEDED: &str = "superseded by a newer search";
+
+/// Searches on the way. A screen that moves on to another query only stops listening: the search
+/// itself runs on, retries and all, in the request slots the next one needs (eight in all, at
+/// least two per search). On a poor connection a few abandoned ones kept every later search
+/// waiting behind them. So the newest `keep` go on, and older ones stop at once.
+struct Newest {
+    keep: usize,
+    next: AtomicU64,
+    running: Mutex<VecDeque<(u64, oneshot::Sender<()>)>>,
+}
+
+/// Two: the desktop's results page and the field above it may each be waiting for their own.
+static OVERVIEWS: Newest = Newest::new(2);
+
+/// Takes a search off the list however it ends (an answer, or the caller going away).
+struct Running<'a>(&'a Newest, u64);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.running.lock().unwrap().retain(|(id, _)| *id != self.1);
+    }
+}
+
+impl Newest {
+    const fn new(keep: usize) -> Self {
+        Newest { keep, next: AtomicU64::new(0), running: Mutex::new(VecDeque::new()) }
+    }
+
+    /// `f`'s answer, or [`SUPERSEDED`] once `keep` newer calls have started.
+    async fn run<F: Future>(&self, f: F) -> Result<F::Output, String> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (alive, dropped) = oneshot::channel();
+        {
+            let mut r = self.running.lock().unwrap();
+            r.push_back((id, alive));
+            while r.len() > self.keep {
+                r.pop_front(); // its sender goes, which wakes that search below
+            }
+        }
+        let _running = Running(self, id);
+        tokio::select! {
+            out = f => Ok(out),
+            _ = dropped => Err(SUPERSEDED.into()),
+        }
+    }
+}
+
+/// `f`, or an error once [`SEARCH_BUDGET`] is spent. Callers box `f`: a search's state is large,
+/// each wrapper holds it again, and the iPhone polls these on a 512 KB stack.
+async fn in_budget<T>(f: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+    tokio::time::timeout(SEARCH_BUDGET, f).await.unwrap_or_else(|_| Err("no answer from YouTube in time".into()))
 }
 
 async fn overview_rows(
@@ -872,7 +936,7 @@ async fn overview_rows(
         return Ok(offline_overview(state, &q).await);
     }
     let backend = Live { state, record_history };
-    let music = resolve(&backend, &q);
+    let music = in_budget(Box::pin(resolve(&backend, &q)));
     let pods = podcasts::api::podcast_search(state, q.clone(), None);
     tokio::pin!(music, pods);
     let mut pods_out = None;
@@ -987,7 +1051,7 @@ pub async fn search_page(
         return Ok(offline_page(state, &q, filter, f).await);
     }
     let first = continuation.is_none();
-    let page = match page_once(state, &q, f, continuation.as_deref(), first).await {
+    let page = match in_budget(Box::pin(page_once(state, &q, f, continuation.as_deref(), first))).await {
         Ok(p) => p,
         Err(e) if first => {
             tracing::warn!(error = %e, "search: chip unreachable, searching the library");
@@ -1153,7 +1217,44 @@ async fn page_once(
 mod tests {
     use super::*;
     use std::collections::HashMap;
-    use std::sync::Mutex;
+
+    /// Searches given up on (the user typed on) must not hold what the next one needs.
+    #[tokio::test]
+    async fn older_searches_stop_when_newer_ones_start() {
+        static N: Newest = Newest::new(2);
+        let slots = Arc::new(tokio::sync::Semaphore::new(2));
+        let stuck = |s: Arc<tokio::sync::Semaphore>| {
+            tokio::spawn(N.run(async move {
+                let _slot = s.acquire_owned().await.unwrap();
+                std::future::pending::<()>().await
+            }))
+        };
+        let mut old = Vec::new();
+        for _ in 0..5 {
+            old.push(stuck(slots.clone()));
+            tokio::task::yield_now().await;
+        }
+        // The two newest go on; the three before them have stopped.
+        for h in old.drain(..3) {
+            assert_eq!(h.await.unwrap(), Err(SUPERSEDED.to_string()));
+        }
+        assert!(old.iter().all(|h| !h.is_finished()));
+        // Two more, and every slot of the first five is free again.
+        let a = tokio::spawn(N.run(async { 1 }));
+        assert_eq!(a.await.unwrap(), Ok(1));
+        let (_b, _c) = (tokio::spawn(N.run(std::future::pending::<()>())), tokio::spawn(N.run(std::future::pending::<()>())));
+        for h in old {
+            assert_eq!(h.await.unwrap(), Err(SUPERSEDED.to_string()));
+        }
+        assert_eq!(slots.available_permits(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_search_never_hangs_past_its_budget() {
+        let t = tokio::time::Instant::now();
+        assert!(in_budget(std::future::pending::<Result<(), String>>()).await.is_err());
+        assert_eq!(t.elapsed(), SEARCH_BUDGET);
+    }
 
     #[test]
     fn a_failed_request_on_a_working_network_is_not_called_offline() {

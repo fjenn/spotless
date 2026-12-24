@@ -381,6 +381,8 @@ data class DownloadsSnapshot(
     val network: DownloadNetwork,
     val dir: String,
     val quality: String, // HIGH | LOW
+    /// Cover URL → the file saved with the download.
+    val art: Map<String, String>? = null,
 ) {
     companion object {
         val empty = DownloadsSnapshot(emptyList(), 0, 0.0, 0, 0, emptyList(), emptyList(),
@@ -522,7 +524,10 @@ data class SearchOverview(
     val topShow: Int? = null,
     val podcastsFirst: Boolean,
     val tryThese: SearchTryThese? = null,
-)
+) {
+    /// YouTube could not be asked: these rows are the library's.
+    val libraryOnly: Boolean get() = correction?.kind == "unreachable" || correction?.kind == "offline"
+}
 
 /// One page of a chip; ask for the next with `continuation` and the same `query`.
 @Serializable

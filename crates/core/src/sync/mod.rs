@@ -745,6 +745,9 @@ pub async fn sync_now() -> Result<Value, String> {
 /// The app came to the front (`true`) or went to the background. iOS calls it on scene phase,
 /// the desktop on window focus. Coming to the front syncs at once.
 pub async fn sync_set_active(active: bool) -> Result<Value, String> {
+    if active {
+        crate::state::check_session_on_return();
+    }
     let e = need()?;
     e.set_active(active);
     Ok(e.status())

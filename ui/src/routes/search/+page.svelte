@@ -19,7 +19,7 @@
 	import XIcon from 'phosphor-svelte/lib/XIcon';
 	import { showHref } from '$lib/kit/actions';
 	import { getCached, putCached } from '$lib/pagecache';
-	import { overview } from '$lib/discover/overview'; // stream: search-dropdown — shared with the top bar
+	import { libraryOnly, overview } from '$lib/discover/overview'; // stream: search-dropdown — shared with the top bar
 	import { playback } from '$lib/player.svelte';
 	import ExploreCard from '$lib/discover/ExploreCard.svelte';
 	import { cardSubtitle } from '$lib/discover/format'; // parity3
@@ -99,6 +99,17 @@
 		return () => clearTimeout(timer);
 	});
 
+	/** Only the library answered: keep asking, and show YouTube's answer once it is there. */
+	function askAgain(query: string, my: number, wait: number) {
+		setTimeout(async () => {
+			if (my !== seq || query !== q) return;
+			const o = await overview(query).catch(() => null);
+			if (my !== seq || query !== q) return;
+			if (o && !libraryOnly(o)) run(query, true);
+			else askAgain(query, my, Math.min(wait * 2, 30_000));
+		}, wait);
+	}
+
 	async function run(query: string, quiet: boolean) {
 		const my = ++seq;
 		interacted = false;
@@ -113,7 +124,8 @@
 			const marked = await markSkips(o.songs);
 			if (my !== seq) return;
 			ov = { ...o, songs: marked };
-			putCached(`search:v3:${query}`, ov);
+			if (libraryOnly(o)) askAgain(query, my, 3_000);
+			else putCached(`search:v3:${query}`, ov);
 			void lyrP.then((l) => applyLyrics(query, my, l, o.songs));
 			if (!o.podsPending) {
 				pods = { shows: o.shows, episodes: o.episodes };
@@ -219,14 +231,32 @@
 		});
 	});
 
-	let chipInflight: Promise<void> | null = null;
+	// One request at a time per list: a new query or chip never waits for the last one's page.
+	let chipInflight: { key?: string; done: Promise<void> } | null = null;
 	function loadMore(): Promise<void> {
-		chipInflight ??= fetchChipPage().finally(() => {
+		const key = chip?.key;
+		if (chipInflight && chipInflight.key === key) return chipInflight.done;
+		const mine: { key?: string; done: Promise<void> } = { key, done: Promise.resolve() };
+		chipInflight = mine;
+		mine.done = fetchChipPage().finally(() => {
+			if (chipInflight !== mine) return;
 			chipInflight = null;
 			// A short page can leave the sentinel in view: the observer won't fire again by itself.
 			requestAnimationFrame(() => sentinelNear() && chip?.next && !chip.failed && loadMore());
 		});
-		return chipInflight;
+		return mine.done;
+	}
+	/** A chip answered from the library alone: the same as `askAgain`. */
+	function askChipAgain(key: string, wait: number) {
+		setTimeout(async () => {
+			if (chip?.key !== key) return;
+			const p = await api.searchPage(chip.query, filter as api.SearchChip, undefined).catch(() => null);
+			if (chip?.key !== key) return;
+			const kind = p?.correction?.kind;
+			if (!p || kind === 'unreachable' || kind === 'offline') return askChipAgain(key, Math.min(wait * 2, 30_000));
+			chip = { key, query: chip.query, rows: [], loading: false, failed: false, started: false };
+			void loadMore();
+		}, wait);
 	}
 	async function fetchChipPage() {
 		const c = chip;
@@ -258,7 +288,9 @@
 				token = p.continuation;
 				if (!token) break;
 			}
-			putCached(`search:chip:${key}`, $state.snapshot(chip));
+			const kind = chip?.correction?.kind;
+			if (kind === 'unreachable' || kind === 'offline') askChipAgain(key, 3_000);
+			else putCached(`search:chip:${key}`, $state.snapshot(chip));
 		} catch {
 			if (chip?.key === key) chip.failed = true;
 		} finally {

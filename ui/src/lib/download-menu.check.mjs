@@ -20,7 +20,7 @@ const any = () =>
 
 /** Run a TypeScript module with `stubs` in place of its imports; answers the named bindings. */
 function load(path, stubs, wanted) {
-	let js = stripTypeScriptTypes(read(path), { mode: 'transform' });
+	let js = stripTypeScriptTypes(read(path));
 	const names = new Set();
 	js = js.replace(/^import\s+([\s\S]*?)\s+from\s+['"][^'"]+['"];?/gm, (_, clause) => {
 		const star = clause.match(/\*\s+as\s+(\w+)/);

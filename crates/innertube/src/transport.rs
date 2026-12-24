@@ -241,7 +241,9 @@ impl InnerTube {
         let mut builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(30))
             .timeout(Duration::from_secs(60))
-            .pool_idle_timeout(Duration::from_secs(300))
+            // Short: a phone suspends the app and the server drops its sockets, and a reused dead
+            // one stalls the first request back (search spinning after the app returns).
+            .pool_idle_timeout(Duration::from_secs(30))
             .pool_max_idle_per_host(10);
         if let Some(p) = proxy {
             builder = builder.proxy(reqwest::Proxy::all(p)?);
@@ -939,6 +941,11 @@ impl InnerTube {
     pub fn begin_heal(&self) -> Healing {
         self.heal.send_modify(|s| s.active += 1);
         Healing(self.heal.clone())
+    }
+
+    /// Is the app's healer mending the session right now?
+    pub(crate) fn heal_running(&self) -> bool {
+        self.heal.borrow().active > 0
     }
 
     pub(crate) fn healing_suspended(&self) -> bool {

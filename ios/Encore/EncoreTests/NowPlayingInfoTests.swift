@@ -11,6 +11,28 @@ final class NowPlayingInfoTests: XCTestCase {
                    artistRuns: runs?.map { ArtistRun(text: $0, id: "UC\($0)") }, explicit: explicit, live: live)
     }
 
+    /// Issue #8: a downloaded song played without a network had no cover on the lock screen.
+    @MainActor func testADownloadedSongKeepsItsCoverWithoutANetwork() async throws {
+        let stubbed = ArtworkCache.stubbed
+        ArtworkCache.stubbed = false
+        defer { ArtworkCache.stubbed = stubbed; SavedArt.set([:]) }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("cover-\(UUID().uuidString).jpg")
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).image { UIColor.red.setFill(); $0.fill(CGRect(x: 0, y: 0, width: 64, height: 64)) }
+        try XCTUnwrap(img.jpegData(compressionQuality: 0.9)).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        // Port 1 answers nobody: the same as no network. Saved under the size the song came with.
+        let thumb = "http://127.0.0.1:1/cover=w120-h120-l90-rj"
+        let url = try XCTUnwrap(NowPlayingInfo.artURL(thumb))
+        XCTAssertNotEqual(url, thumb)
+        let none = await NowPlayingArtwork().load(url)
+        XCTAssertNil(none)
+        SavedArt.set([thumb: file.path])
+        let art = await NowPlayingArtwork().load(url)
+        XCTAssertNotNil(art)
+        XCTAssertEqual(SavedArt.key("https://i.ytimg.com/vi/abc_-1/hq720.jpg?sqp=x"), SavedArt.key("https://i.ytimg.com/vi_webp/abc_-1/maxresdefault.webp"))
+        XCTAssertNotEqual(SavedArt.key("https://lh3.googleusercontent.com/a=w60-h60"), SavedArt.key("https://lh3.googleusercontent.com/b=w60-h60"))
+    }
+
     func testArtistsAreListedLikeSpotify() {
         XCTAssertEqual(NowPlayingInfo.artistLine(song()), "Kanye West, PARTYNEXTDOOR")
         // Whitespace and a repeated name (YouTube sometimes links the same channel twice).

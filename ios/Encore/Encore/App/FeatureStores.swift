@@ -108,6 +108,7 @@ final class DownloadStore {
     func refresh() async {
         guard let s = try? await core.downloadsSnapshot() else { return }
         snapshot = s
+        SavedArt.set(s.art ?? [:])
         done = Set(s.done)
         active = Dictionary(s.active.map { ($0.videoId, $0) }, uniquingKeysWith: { a, _ in a })
         noteOffline()

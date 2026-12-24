@@ -97,31 +97,28 @@
 
 	// ── Title auto-size: the largest step that fits on one line; 32px wraps to 2 lines max.
 	const STEPS = [96, 72, 48, 32];
+	// Worked out from the text's own width, measured once in a hidden copy at a fixed size, never by
+	// restyling the title itself: that measured what it had just changed, and a header could flip
+	// between two sizes for as long as it was in view (issue #6).
 	let titleEl = $state<HTMLElement | null>(null);
+	let ruler = $state<HTMLElement | null>(null);
 	let size = $state(96);
+	const RULER = 96;
 	function fit() {
-		const el = titleEl;
-		if (!el) return;
-		for (const s of STEPS.filter((x) => x <= maxTitle || x === 32)) {
-			el.style.fontSize = `${s}px`;
-			el.style.whiteSpace = 'nowrap';
-			if (el.scrollWidth <= el.clientWidth + 1 || s === 32) {
-				size = s;
-				break;
-			}
-		}
-		el.style.whiteSpace = '';
-		// Keep the inline size: the template's style attribute is not re-applied when `size` is unchanged.
-		el.style.fontSize = `${size}px`;
+		const room = titleEl?.parentElement?.clientWidth;
+		if (!room || !ruler) return;
+		const width = ruler.getBoundingClientRect().width / RULER;
+		size = STEPS.find((s) => (s <= maxTitle && width * s <= room + 1) || s === 32) ?? 32;
 	}
 	$effect(() => {
 		void title;
 		void maxTitle;
-		const el = titleEl;
-		if (!el) return;
+		const box = titleEl?.parentElement;
+		if (!box || !ruler) return;
 		fit();
-		const ro = new ResizeObserver(() => fit());
-		ro.observe(el.parentElement ?? el);
+		const ro = new ResizeObserver(fit);
+		ro.observe(box);
+		ro.observe(ruler); // the font arriving
 		return () => ro.disconnect();
 	});
 
@@ -160,6 +157,12 @@
 	>
 		{title}
 	</h1>
+	<span
+		bind:this={ruler}
+		aria-hidden="true"
+		class="pointer-events-none invisible absolute top-0 left-0 font-title font-extrabold whitespace-pre"
+		style="font-size:{RULER}px">{title}</span
+	>
 	{#if description}
 		<p class="line-clamp-2 text-sm text-text-subdued">{description}</p>
 	{/if}

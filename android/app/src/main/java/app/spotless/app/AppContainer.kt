@@ -42,6 +42,7 @@ import app.spotless.core.MockCoreClient
 import app.spotless.core.RealCoreClient
 import app.spotless.core.UserDefaults
 import app.spotless.core.coreLog
+import app.spotless.design.SavedArt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -300,6 +301,7 @@ class AppContainer(context: Context, intent: Intent? = null, start: (() -> CoreC
         AppEnvironment.context = appContext
         UserDefaults.standard = SharedPreferencesUserDefaults(appContext)
         FixtureSource.default = FixtureSource.assets(appContext)
+        SavedArt.install()
         boot = CoreBoot(start ?: { CoreBoot.makeCore(appContext) })
     }
 

@@ -140,6 +140,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 private class StartTile(val key: String, val title: String, val color: String, val route: Route?)
@@ -337,12 +338,16 @@ fun SearchFocusView() {
     var results by remember { mutableStateOf<SearchResults?>(null) }
     // stream: search2 — the All view (`search_overview`) and the open chip's endless list.
     var overview by remember { mutableStateOf<SearchOverview?>(null) }
+    /** The query `overview` answers: results of the one before never pass for this one's. */
+    var overviewFor by remember { mutableStateOf("") }
     var chipItems by remember { mutableStateOf(emptyList<BrowseItem>()) }
     var chipEpisodes by remember { mutableStateOf(emptyList<PodcastEpisode>()) }
     var chipQuery by remember { mutableStateOf("") }
     var chipNext by remember { mutableStateOf<String?>(null) }
     var chipStarted by remember { mutableStateOf(false) }
     var chipLoading by remember { mutableStateOf(false) }
+    /** Counts the lists started: a page asked for by an earlier one neither lands nor holds this one up. */
+    var chipRun by remember { mutableIntStateOf(0) }
     var chipCorrection by remember { mutableStateOf<SearchCorrection?>(null) }
     var chipTryThese by remember { mutableStateOf<SearchTryThese?>(null) }
     /** stream: audiobooks — the best book matches, at the end of the Top list. */
@@ -401,22 +406,25 @@ fun SearchFocusView() {
         try { UserDefaults.standard.set(CoreJson.encodeToString(ListSerializer(BrowseItem.serializer()), recents.take(20)), recentsKey) } catch (_: Exception) {}
     }
 
-    /** The chip's next page (`search_page`), deduplicated. */
-    suspend fun loadMore() {
+    /**
+     * The chip's next page (`search_page`), deduplicated. Only [startChip] asks for the `first`:
+     * the loading rows show before the list has its new query, and used to fetch the old one's.
+     */
+    suspend fun loadMore(first: Boolean = false) {
         val f = chipFilter() ?: return
-        if (chipLoading || !(!chipStarted || chipNext != null)) return
+        if (chipLoading || first == chipStarted || (chipStarted && chipNext == null)) return
         chipLoading = true
+        val run = chipRun
         try {
-            val asked = query
             // stream: audiobooks — LibriVox books, one page (`audiobook_search`).
             if (f == "audiobooks") {
                 val books = tryOrNull { app.core.audiobookSearch(query = query) } ?: emptyList()
-                if (asked != query || chipFilter() != f) return
+                if (run != chipRun) return
                 chipItems = books.map { it.card }; chipQuery = query; chipNext = null; chipStarted = true
                 return
             }
-            val p = tryOrNull { app.core.searchPage(query = chipQuery.ifEmpty { query }, filter = f, continuation = if (chipStarted) chipNext else null) } ?: return
-            if (asked != query || chipFilter() != f) return
+            val p = tryOrNull { app.core.searchPage(query = chipQuery, filter = f, continuation = if (chipStarted) chipNext else null) } ?: return
+            if (run != chipRun) return
             if (!chipStarted) { chipQuery = p.query; chipCorrection = p.correction; chipTryThese = p.tryThese; chipStarted = true }
             val have = (chipItems.map { it.id } + chipEpisodes.map { it.id } + chipVideos.map { it.id }).toSet()
             if (f == "videos") chipVideos = chipVideos + p.songs.filter { !have.contains(it.videoId) }
@@ -425,7 +433,7 @@ fun SearchFocusView() {
             chipEpisodes = chipEpisodes + p.episodes.filter { !have.contains(it.id) }
             chipNext = p.continuation
         } finally {
-            chipLoading = false
+            if (run == chipRun) chipLoading = false
         }
     }
 
@@ -434,18 +442,30 @@ fun SearchFocusView() {
      * view's page and token.
      */
     suspend fun startChip() {
+        chipRun += 1; chipLoading = false; chipQuery = query
         chipItems = emptyList(); chipEpisodes = emptyList(); chipVideos = emptyList(); chipNext = null; chipStarted = false; chipCorrection = null; chipTryThese = null
         val f = chipFilter() ?: return
         if (query.isEmpty()) return
         delay(200)
         val o = overview
-        if (f == "songs" && o != null && o.songs.isNotEmpty()) {
+        if (f == "songs" && o != null && overviewFor == query && o.songs.isNotEmpty()) {
             chipQuery = o.query; chipItems = o.songs.map { it.card }; chipNext = o.songsContinuation
             chipCorrection = o.correction; chipStarted = true
             return
         }
-        chipQuery = query
-        loadMore()
+        // Asked again by itself while there is no answer, or only the library's.
+        var wait = 3_000L
+        loadMore(first = true)
+        while (!chipStarted || (chipCorrection?.kind == "unreachable" || chipCorrection?.kind == "offline")) {
+            delay(wait)
+            wait = min(wait * 2, 30_000L)
+            if (chipStarted) {
+                val p = tryOrNull { app.core.searchPage(query = query, filter = f, continuation = null) } ?: continue
+                if (p.correction?.kind == "unreachable" || p.correction?.kind == "offline") continue
+                chipItems = emptyList(); chipEpisodes = emptyList(); chipVideos = emptyList(); chipNext = null; chipStarted = false; chipCorrection = null; chipTryThese = null
+            }
+            loadMore(first = true)
+        }
     }
 
     fun rows(): List<BrowseItem> {
@@ -639,6 +659,7 @@ fun SearchFocusView() {
                         }
                         if (category == null) {
                             items(top) { item -> ResultRow(item = item) { open(item) } }
+                            if (results == null) items(8) { SkeletonRow() }
                             overview?.tryThese?.let { tryTheseRows(it) }
                         } else if (filter == "videos") {
                             itemsIndexed(chipVideos, key = { _, v -> "video-${v.id}" }) { i, v ->
@@ -679,19 +700,33 @@ fun SearchFocusView() {
         loadRecents()
     }
     LaunchedEffect(query, retry) {
-        if (query.isEmpty()) { results = null; failed = false; return@LaunchedEffect }
+        if (query.isEmpty()) { results = null; overview = null; failed = false; return@LaunchedEffect }
         delay(180)
         lyricTop = null
         interacted = false
         val q = query
+        // Another query: the old results go now, not when (or if) the new ones arrive.
+        if (overviewFor != q) { results = null; overview = null }
+        failed = false
         coroutineScope {
             // Songs by their words: alongside, never in front (empty at once unless it reads like lyrics).
             val lyrics = async { tryOrNull { app.core.searchLyrics(query = q) } ?: emptyList() }
             try {
-                val o = app.core.searchOverview(query = q)
+                var o = app.core.searchOverview(query = q)
                 overview = o
+                overviewFor = q
                 results = o.results
-                failed = false
+                // Only the library answered: keep asking, and show YouTube's answer once it is there.
+                var wait = 3_000L
+                while (o.libraryOnly) {
+                    delay(wait)
+                    wait = min(wait * 2, 30_000L)
+                    val again = tryOrNull { app.core.searchOverview(query = q) } ?: continue
+                    if (again.libraryOnly) continue
+                    o = again
+                    overview = o
+                    results = o.results
+                }
                 val l = lyrics.await()
                 if (l.isEmpty()) return@coroutineScope
                 val b = tryOrNull {

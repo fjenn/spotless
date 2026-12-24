@@ -547,6 +547,22 @@ pub fn global() -> Option<Arc<AppState>> {
     GLOBAL.read().unwrap_or_else(|e| e.into_inner()).as_ref()?.upgrade()
 }
 
+/// The app came back to the front (`sync_set_active`, both bridges): check the session in the
+/// background, at most every five minutes, so a refusal wakes the healer before the first search
+/// back rather than during it.
+pub fn check_session_on_return() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static LAST: AtomicI64 = AtomicI64::new(0);
+    let now = crate::db::now_secs();
+    let last = LAST.load(Ordering::Relaxed);
+    if now - last < 5 * 60 || LAST.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return;
+    }
+    if let Some(st) = global() {
+        crate::rt::spawn(async move { st.keep_session_alive().await });
+    }
+}
+
 impl AppState {
     #[allow(clippy::too_many_arguments)]
     pub fn new(

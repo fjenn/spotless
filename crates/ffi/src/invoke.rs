@@ -509,3 +509,19 @@ fn ios_settings(st: &AppState) -> Vec<(String, String)> {
     }
     out
 }
+
+#[cfg(test)]
+mod size {
+    /// Every command's state lives in one future, which the apps start on a small stack (512 KB on
+    /// the iPhone) that a debug build copies it across several times: 1.0.8's first search fix
+    /// overflowed it, and the app died at launch.
+    #[test]
+    fn a_command_s_state_stays_small() {
+        fn size<F>(_: fn(std::sync::Arc<encore_core::state::AppState>, &'static str, super::Args) -> F) -> usize {
+            std::mem::size_of::<F>()
+        }
+        let n = size(|st, cmd, args| async move { super::dispatch(&st, cmd, args).await.map(|_| ()) });
+        println!("dispatch future: {n} bytes");
+        assert!(n < 48 * 1024, "{n} bytes: box the largest command's future");
+    }
+}

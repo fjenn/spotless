@@ -36,6 +36,9 @@ pub const FILTER_ARTIST: &str = "EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D";
 pub const FILTER_LIVE_NOW: &str = "EgJAAQ%3D%3D";
 pub const FILTER_COMMUNITY_PLAYLIST: &str = "EgeKAQQoAEABagoQAxAEEAoQCRAF";
 
+/// How long a signed-in search runs alone before the anonymous one races it. See `search_raw`.
+const SEARCH_HEDGE: std::time::Duration = std::time::Duration::from_millis(2500);
+
 /// A comment's like/unlike/dislike/undislike and delete: `{context, actions: [<token>]}`.
 pub const COMMENT_ACTION_PATH: &str = "comment/perform_comment_action";
 
@@ -99,16 +102,44 @@ impl InnerTube {
             #[serde(skip_serializing_if = "Option::is_none")]
             params: Option<String>,
         }
-        let body = SearchBody {
-            context: if record_history {
-                self.context_for(client)
-            } else {
-                self.context_anonymous(client)
+        let body = |context| SearchBody { context, query: query.to_owned(), params: params.map(str::to_owned) };
+        let anon_body = body(self.context_anonymous(client));
+        let anonymous = self.post("search", client, &anon_body, false);
+        // A heal under way means the session is being refused: the account's request would only
+        // wait on it.
+        if !record_history || self.heal_running() {
+            return anonymous.await;
+        }
+        // The account's request, hedged: a refused session waits on the healer (for minutes, at
+        // worst) and a stale socket stalls, while the same search without the account answers
+        // the same rows (see above). So the anonymous one goes out at once on a failure, or
+        // after `SEARCH_HEDGE` without an answer, and the first good answer wins. The healer has
+        // already been woken by the refusal and carries on without this request.
+        let signed_body = body(self.context_for(client));
+        let signed = self.post("search", client, &signed_body, true);
+        tokio::pin!(signed, anonymous);
+        tokio::select! {
+            r = &mut signed => match r {
+                Ok(v) => return Ok(v),
+                Err(e) => {
+                    tracing::warn!(error = %e, "signed-in search failed, asking anonymously");
+                    return anonymous.await;
+                }
             },
-            query: query.to_owned(),
-            params: params.map(str::to_owned),
-        };
-        self.post("search", client, &body, /* set_login */ record_history).await
+            _ = tokio::time::sleep(SEARCH_HEDGE) => {
+                tracing::info!("signed-in search slower than {SEARCH_HEDGE:?}, asking anonymously too");
+            }
+        }
+        tokio::select! {
+            r = &mut signed => match r {
+                Ok(v) => Ok(v),
+                Err(_) => anonymous.await,
+            },
+            r = &mut anonymous => match r {
+                Ok(v) => Ok(v),
+                Err(_) => signed.await,
+            },
+        }
     }
 
     // --- "hide music videos" (user setting, off by default) ------------------------------------
@@ -1983,6 +2014,39 @@ mod tests {
             assert_eq!(server.requests().len(), 1);
             no_heal(&it).await;
         }
+    }
+
+    /// A refused session: the submitted search still answers, anonymously, within the hedge,
+    /// instead of waiting out the healer; the healer is woken all the same.
+    #[tokio::test]
+    async fn a_refused_session_still_answers_the_search_anonymously() {
+        let server = MockServer::start(|req| {
+            if as_account(req) {
+                (401, "{}".into())
+            } else {
+                (200, "{}".into())
+            }
+        });
+        let it = it_against(&server, true);
+        let healer = it.session_rejected();
+        let t0 = std::time::Instant::now();
+        let got = tokio::time::timeout(Duration::from_secs(6), it.search_all(&web(), "queen", true))
+            .await
+            .expect("not held by the healer");
+        assert!(got.is_ok(), "{got:?}");
+        assert!(t0.elapsed() < Duration::from_secs(4), "within the hedge: {:?}", t0.elapsed());
+        let sent = server.requests();
+        assert!(as_account(&sent[0]) && sent.iter().skip(1).any(|r| !as_account(r)));
+        tokio::time::timeout(Duration::from_millis(100), healer.notified())
+            .await
+            .expect("the refusal woke the healer");
+
+        // A heal already running: straight to the anonymous search, no account request.
+        let server = MockServer::start(|_| (200, "{}".into()));
+        let it = it_against(&server, true);
+        let _heal = it.begin_heal();
+        it.search_all(&web(), "queen", true).await.unwrap();
+        assert!(server.requests().iter().all(|r| !as_account(r)));
     }
 
     #[tokio::test]
