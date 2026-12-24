@@ -1005,7 +1005,7 @@ describe('OS integration', () => {
 			.filter((l) => !/ResizeObserver|favicon|net::ERR_ABORTED/i.test(l));
 		// YouTube refusing the runner's datacenter IP ("Sign in to confirm you're not a bot") is the
 		// environment, not the app; the app's handling of it (message, skip) is the correct one.
-		const env = errors.filter((l) => /without an account|not a bot|ip-ban/i.test(l));
+		const env = errors.filter((l) => /without an account|wants you to sign in before it plays|not a bot|ip-ban/i.test(l));
 		errors.splice(0, errors.length, ...errors.filter((l) => !env.includes(l)));
 		note('no errors in the app log', `${log.split('\n').length} lines, ${errors.length} ERROR (+${env.length} YouTube refusing the runner's IP)`);
 		fs.writeFileSync(path.join(OUT, 'log-errors.txt'), errors.join('\n'));
