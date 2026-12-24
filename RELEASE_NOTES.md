@@ -1,3 +1,9 @@
+## Spotless 1.0.7
+
+- Shuffle: picking a song in a shuffled Your Mix keeps the rest shuffled. Fixed on Mac, Windows, Linux, iPhone and Android. On Android, Settings now has the "Keep shuffle on across queues" switch too. Thanks to Blueturboguy07 (#9).
+- Search: when YouTube can't be reached on a working network, Spotless now says so. It used to say "You're offline". Thanks to Blueturboguy07 (#10).
+- Android: Spotless no longer goes offline on a Wi-Fi that works but that Android has not approved, for example where Google is blocked. On a Wi-Fi with no internet behind it, it says so after about 20 seconds and comes back by itself. Thanks to akritagrawal-stack (#11).
+
 ## Spotless 1.0.6
 
 - Shuffle now plays the whole playlist or album. Before, with Shuffle on, the songs above the one you picked never came up; on Mac, Windows and Linux, double-clicking a song could also ignore Shuffle. Fixed on Mac, Windows, Linux, iPhone and Android. Thanks to JosEtt1512 for the report (#7).
