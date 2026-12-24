@@ -203,7 +203,10 @@ async function queueItem(item: BrowseItem, next = false) {
 
 // ── stream: downloads ── Spotify's "Download" / "Remove download" item on albums and playlists.
 function downloadEntry(item: BrowseItem, kind: 'album' | 'playlist' | 'liked'): MenuEntry | false {
-	if (api.isLocalId(item.id) || item.id === api.ON_REPEAT_ID) return false;
+	// Local audio files on disk (LOCAL:, LOCALALBUM:, LOCALARTIST:) cannot be downloaded,
+	// but user-created playlists (LOCALPLAYLIST:n) hold streamable songs and are supported by the backend.
+	if ((api.isLocalId(item.id) && !api.isLocalPlaylist(item.id)) || item.id === api.ON_REPEAT_ID)
+		return false;
 	const on = isCollectionDownloaded(item.id);
 	return {
 		label: on ? 'Remove download' : 'Download',

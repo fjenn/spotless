@@ -3,6 +3,8 @@
 	 * Spotify's download toggle (playlist.md §2, album.md, liked-songs.md, podcasts.md): a circled
 	 * down-arrow, #b3b3b3 → white, scale 1.04 on hover.
 	 *  - none: outline arrow-circle, tooltip "Download".
+	 *  - empty: asked for, no songs in it yet. The outline arrow-circle in accent, nothing spinning.
+	 *    Click = remove.
 	 *  - waiting / downloading: a progress ring (accent arc over the grey circle) around an accent
 	 *    arrow; the arc spins while the size is still unknown. Click = remove (with confirm).
 	 *  - done: solid accent circle, dark arrow. Click = "Remove from Downloads?" confirm.
@@ -39,9 +41,11 @@
 	const label = $derived(
 		st.state === 'none'
 			? 'Download'
-			: st.state === 'failed'
-				? `${failed === 1 ? "1 song didn't" : `${failed} songs didn't`} download. Retry`
-				: 'Remove from Downloads'
+			: st.state === 'empty'
+				? 'Nothing to download yet. Remove from Downloads'
+				: st.state === 'failed'
+					? `${failed === 1 ? "1 song didn't" : `${failed} songs didn't`} download. Retry`
+					: 'Remove from Downloads'
 	);
 	// Ring geometry (viewBox 32): radius 13.5 with a 2px stroke, like the outline glyph's circle.
 	const R = 13.5;
@@ -57,12 +61,16 @@
 			}
 			await toggleDownload(target, {
 				songs,
-				confirm: () =>
-					confirmDialog({
-						title: 'Remove from Downloads?',
-						body: "You won't be able to play this offline.",
-						confirmLabel: 'Remove'
-					})
+				// Nothing is stored for an empty list, so there is nothing to warn about.
+				confirm:
+					st.state === 'empty'
+						? undefined
+						: () =>
+								confirmDialog({
+									title: 'Remove from Downloads?',
+									body: "You won't be able to play this offline.",
+									confirmLabel: 'Remove'
+								})
 			});
 		} catch (err) {
 			toast.error(String(err));
@@ -88,7 +96,7 @@
 					? 'text-white'
 					: 'text-accent hover:text-accent-hover'}"
 		>
-			{#if st.state === 'none'}
+			{#if st.state === 'none' || st.state === 'empty'}
 				<Icon icon={ArrowCircleDownIcon} size={glyph} />
 			{:else if st.state === 'failed'}
 				<Icon icon={ArrowClockwiseIcon} size={glyph} />

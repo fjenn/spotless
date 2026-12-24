@@ -5,7 +5,7 @@
 //
 //   import { downloads, isDownloaded, collectionState, toggleDownload } from '$lib/downloads.svelte';
 //   isDownloaded(song.video_id)          // the small accent arrow in a track row
-//   collectionState(id)                  // the action-bar button: none | waiting | downloading | done | failed
+//   collectionState(id)                  // the action-bar button: none | empty | waiting | downloading | done | failed
 //   retryDownloads()                     // every failed song back in the queue
 //   downloads.network.offline            // grey everything that isn't downloaded
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
@@ -47,26 +47,30 @@ export const doneIds = new SvelteSet<string>();
 export const collections = new SvelteMap<string, DownloadCollectionStatus>();
 /** Bytes of the tracks downloading right now. */
 export const progress = new SvelteMap<string, { done: number; total: number }>();
+/** Collections asked for that the backend hasn't answered about yet. */
+const pendingAdds = new SvelteSet<string>();
 
 export const isDownloaded = (videoId: string | null | undefined) => !!videoId && doneIds.has(videoId);
 export const isCollectionDownloaded = (id: string) => collections.has(id);
 
-/** `failed`: nothing left in flight and some songs didn't download, so the button offers Retry. */
-export type CollectionState = 'none' | 'waiting' | 'downloading' | 'done' | 'failed';
+/** `empty`: asked for, but the list has no songs yet; the ones added later download.
+ *  `failed`: nothing left in flight and some songs didn't download, so the button offers Retry. */
+export type CollectionState = 'none' | 'empty' | 'waiting' | 'downloading' | 'done' | 'failed';
 
 /** The button state for a collection, and how far along it is (0–1). Same rules as iOS's
- *  `DownloadStore.state`. */
+ *  `DownloadStore.state`, plus `empty`. */
 export function collectionState(id: string): { state: CollectionState; fraction: number } {
 	const c = collections.get(id);
 	if (!c) return { state: 'none', fraction: 0 };
-	if (c.total > 0 && c.done >= c.total) return { state: 'done', fraction: 1 };
+	if (c.total === 0) return { state: pendingAdds.has(id) ? 'waiting' : 'empty', fraction: 0 };
+	if (c.done >= c.total) return { state: 'done', fraction: 1 };
 	if (c.failed > 0 && c.done + c.failed >= c.total) return { state: 'failed', fraction: c.done / c.total };
 	// Count bytes in flight so the ring creeps rather than jumps per track. Which running track
 	// belongs to which collection isn't sent, so a share of the in-flight progress is added.
 	let partial = 0;
 	for (const p of progress.values()) if (p.total > 0) partial += p.done / p.total;
-	const fraction = c.total ? Math.min(0.99, (c.done + Math.min(partial, c.total - c.done)) / c.total) : 0;
-	if (downloads.network.paused || c.total === 0) return { state: 'waiting', fraction };
+	const fraction = Math.min(0.99, (c.done + Math.min(partial, c.total - c.done)) / c.total);
+	if (downloads.network.paused) return { state: 'waiting', fraction };
 	return { state: 'downloading', fraction };
 }
 
@@ -82,8 +86,6 @@ function applySummary(s: DownloadsSummary) {
 	}
 	for (const id of [...collections.keys()]) if (!seen.has(id) && !pendingAdds.has(id)) collections.delete(id);
 }
-
-const pendingAdds = new Set<string>();
 
 /** Start (or remove, after Spotify's confirmation) a collection's download. */
 export async function toggleDownload(

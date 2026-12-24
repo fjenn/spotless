@@ -693,7 +693,7 @@
 		shuffleLabel={smartShuffleLabel(sMode, smartEligible(id))}
 		saved={!own && !isLiked ? actions.isInLibrary(item) : undefined}
 		onSave={() => actions.toggleInLibrary(item)}
-		download={rows.length ? downloadTarget : undefined}
+		download={downloadTarget}
 		onMore={isLiked ? undefined : (e) => openItemMenu(e, item)}
 		moreLabel={`More options for ${title}`}
 	>

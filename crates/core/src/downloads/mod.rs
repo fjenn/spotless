@@ -10,7 +10,8 @@
 //! - When YouTube refuses us (a rate limit, a bot check) the queue rests ([`Rest`]): longer after
 //!   each refusal in a row, then one track at a time until a download finishes again.
 //! - Downloaded playlists follow their source: Liked Songs and own playlists on every
-//!   `library-changed`, YouTube playlists and albums at launch and every 6 h.
+//!   `library-changed`, YouTube playlists and albums at launch and every 6 h, and any playlist
+//!   edited here as soon as it is edited.
 //! - Playback: `AppState::resolve` asks [`playback_data`] first, so a downloaded track plays its
 //!   file with no network. In offline mode (or with no network) [`offline_blocks`] makes playback
 //!   step over everything that isn't downloaded, and the UI greys it (`SkipReason::offline`).
@@ -292,17 +293,22 @@ pub fn init(state: Arc<AppState>) {
             tokio::time::sleep(REMOTE_SYNC_EVERY).await;
         }
     });
-    // Liked Songs and own playlists follow every library edit.
+    // Liked Songs and own playlists follow every library edit. Adding to, removing from or
+    // reordering one playlist only says `touched`: that one is re-read, from YouTube if it is there.
     crate::host::listen("library-changed", move |payload| {
-        let scope = serde_json::from_str::<serde_json::Value>(payload)
-            .ok()
-            .and_then(|v| v.get("scope").and_then(|s| s.as_str()).map(str::to_owned))
-            .unwrap_or_default();
-        if !matches!(scope.as_str(), "liked" | "playlists" | "all" | "") {
-            return;
-        }
+        let event = serde_json::from_str::<serde_json::Value>(payload).unwrap_or_default();
+        let field = |k: &str| event.get(k).and_then(|s| s.as_str()).unwrap_or_default().to_owned();
+        let (scope, item) = (field("scope"), field("itemId"));
         let me = m.clone();
-        crate::rt::spawn(innertube::background(async move { me.sync_all(false).await })); // stream: reliability
+        match scope.as_str() {
+            "liked" | "playlists" | "all" | "" => {
+                crate::rt::spawn(innertube::background(async move { me.sync_all(false).await })); // stream: reliability
+            }
+            "touched" => {
+                crate::rt::spawn(innertube::background(async move { me.sync_one(&item).await }));
+            }
+            _ => {}
+        }
     });
 }
 
@@ -727,10 +733,19 @@ impl Manager {
 
     /// Re-read every collection that follows a source. `remote` also re-reads YouTube.
     pub async fn sync_all(self: &Arc<Self>, remote: bool) {
+        self.sync(|c| remote || !is_remote(c)).await;
+    }
+
+    /// Re-read the one collection that is playlist `id`, if it is downloaded.
+    async fn sync_one(self: &Arc<Self>, id: &str) {
+        self.sync(|c| same_list(&c.id, id)).await;
+    }
+
+    async fn sync(self: &Arc<Self>, wanted: impl Fn(&Collection) -> bool) {
         let _g = self.sync_lock.lock().await;
         let cols = store::collections(&self.state.db.conn());
         for c in cols {
-            if !syncs(&c) || (is_remote(&c) && !remote) {
+            if !syncs(&c) || !wanted(&c) {
                 continue;
             }
             if is_remote(&c) && self.net().offline() {
@@ -857,6 +872,11 @@ fn syncs(c: &Collection) -> bool {
 /// Lists that come from YouTube (re-read on the timer, not on library edits).
 fn is_remote(c: &Collection) -> bool {
     !(c.kind == "liked" || c.id == crate::library::LIKED_ID || ids::is_local_playlist(&c.id))
+}
+
+/// One playlist, with or without the `VL` its browse id carries.
+fn same_list(a: &str, b: &str) -> bool {
+    a.strip_prefix("VL").unwrap_or(a) == b.strip_prefix("VL").unwrap_or(b)
 }
 
 fn remove_files(dir: &Path, file: Option<&str>, art: Option<&str>) {
