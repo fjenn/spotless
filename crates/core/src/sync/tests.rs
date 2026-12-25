@@ -675,3 +675,30 @@ fn triggers_cover_every_synced_table() {
         assert!(n >= 2, "{} has no capture triggers", spec.table);
     }
 }
+
+/// A launch that finds the triggers it would make leaves the schema alone; any other set is replaced.
+#[test]
+fn an_unchanged_trigger_set_is_not_rebuilt() {
+    let dev = device(None);
+    let c = dev.db.conn();
+    let version = || c.query_row("PRAGMA schema_version", [], |r| r.get::<_, i64>(0)).unwrap();
+    let triggers = || -> Vec<(String, String)> {
+        let mut st = c
+            .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name")
+            .unwrap();
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.flatten().collect()
+    };
+    store::install(&c).unwrap();
+    let (made, before) = (triggers(), version());
+    store::install(&c).unwrap();
+    assert_eq!(version(), before);
+    // One missing, one from an older version of the app.
+    c.execute_batch(
+        "DROP TRIGGER sync_settings_ins;
+         CREATE TRIGGER sync_old AFTER INSERT ON settings BEGIN SELECT 1; END;",
+    )
+    .unwrap();
+    store::install(&c).unwrap();
+    assert_eq!(triggers(), made);
+}

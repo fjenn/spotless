@@ -547,34 +547,43 @@ pub fn install(conn: &Connection) -> rusqlite::Result<()> {
             conn.execute(&format!("CREATE UNIQUE INDEX IF NOT EXISTS {t}_uid ON {t}(uid)"), [])?;
         }
     }
-    // Drop every trigger this module ever made, then make the current set.
-    let old: Vec<String> = {
-        let mut st = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'sync\\_%' ESCAPE '\\'")?;
-        let rows = st.query_map([], |r| r.get(0))?;
-        rows.flatten().collect()
-    };
-    let tx = conn.unchecked_transaction()?;
-    for name in old {
-        tx.execute(&format!("DROP TRIGGER IF EXISTS \"{name}\""), [])?;
-    }
+    let mut want: Vec<String> = Vec::new();
     for spec in SPECS {
-        if !table_exists(&tx, spec.table) {
+        if !table_exists(conn, spec.table) {
             tracing::warn!(table = spec.table, "sync: table missing, not captured");
             continue;
         }
-        for sql in triggers(spec) {
-            tx.execute_batch(&sql)?;
-        }
+        want.extend(triggers(spec));
     }
-    if table_exists(&tx, "local_playlists") {
-        tx.execute_batch(
+    if table_exists(conn, "local_playlists") {
+        want.push(
             "CREATE TRIGGER sync_local_playlists_gone AFTER DELETE ON local_playlists BEGIN
                  DELETE FROM sync_gone_playlists WHERE id = OLD.id;
                  INSERT INTO sync_gone_playlists(id, uid) VALUES(OLD.id, OLD.uid);
-             END;",
-        )?;
+             END;"
+                .into(),
+        );
     }
-    for sql in blocked_triggers() {
+    want.extend(blocked_triggers());
+    let old: Vec<(String, String)> = {
+        let mut st = conn.prepare(
+            "SELECT name, sql FROM sqlite_master
+             WHERE type = 'trigger' AND name LIKE 'sync\\_%' ESCAPE '\\' ORDER BY rowid",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    // SQLite keeps a trigger's text as written, less the closing `;`: the usual launch finds the
+    // set it made last time and leaves the schema alone.
+    if old.iter().map(|(_, sql)| sql.as_str()).eq(want.iter().map(|sql| sql.trim_end_matches(';'))) {
+        return Ok(());
+    }
+    // Drop every trigger this module ever made, then make the current set.
+    let tx = conn.unchecked_transaction()?;
+    for (name, _) in old {
+        tx.execute(&format!("DROP TRIGGER IF EXISTS \"{name}\""), [])?;
+    }
+    for sql in want {
         tx.execute_batch(&sql)?;
     }
     tx.commit()
