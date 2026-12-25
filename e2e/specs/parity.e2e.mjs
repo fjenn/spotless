@@ -450,6 +450,11 @@ describe('Playback', () => {
 describe('Queue, radio and lyrics', () => {
 	it('add to queue from the track menu', async () => {
 		await go('/collection/local-files');
+		// A pre-release offers the latest release in a banner over the lower rows of a small window.
+		const later = await byText('button', 'Later');
+		if (await later.isDisplayed().catch(() => false)) await later.click();
+		await sleep(500);
+		await shot('before-track-menu');
 		const addItem = '//*[@role="menuitem"][contains(normalize-space(.), "Add to queue")]';
 		for (let i = 0; i < 3 && !(await $(addItem).isExisting()); i++) {
 			await browser.keys('Escape');
