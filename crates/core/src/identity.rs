@@ -29,6 +29,9 @@ use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 /// Lowercase, accents off, apostrophes gone ("don't" is "dont"), `&` as "and", anything else that
 /// isn't a letter or digit as a space. Letters of every script survive.
 pub fn norm(s: &str) -> String {
+    if s.is_ascii() {
+        return norm_ascii(s);
+    }
     let mut out = String::with_capacity(s.len());
     for c in s.nfkd() {
         match c {
@@ -42,13 +45,44 @@ pub fn norm(s: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// [`norm`] for the plain ASCII most titles are: nothing to decompose, one pass.
+fn norm_ascii(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    // A gap is only written once a word follows it.
+    let mut gap = false;
+    for b in s.bytes() {
+        match b {
+            b'\'' | b'`' => {}
+            b'&' | b'+' => {
+                out.push_str(if out.is_empty() { "and" } else { " and" });
+                gap = true;
+            }
+            _ if b.is_ascii_alphanumeric() => {
+                if gap && !out.is_empty() {
+                    out.push(' ');
+                }
+                gap = false;
+                out.push(b.to_ascii_lowercase() as char);
+            }
+            _ => gap = true,
+        }
+    }
+    out
+}
+
 /// `" a b c "`: padded so a phrase is found on word boundaries with `contains`.
 fn padded(s: &str) -> String {
     format!(" {} ", norm(s))
 }
 
+/// `padded_hay` contains `" {phrase} "`. Asked of every title for every marker phrase there is, so
+/// it does not build that string.
 fn has_phrase(padded_hay: &str, phrase: &str) -> bool {
-    padded_hay.contains(&format!(" {phrase} "))
+    let (hay, phrase) = (padded_hay.as_bytes(), phrase.as_bytes());
+    let n = phrase.len();
+    hay.len() >= n + 2
+        && (0..=hay.len() - n - 2)
+            .any(|i| hay[i] == b' ' && hay[i + n + 1] == b' ' && &hay[i + 1..i + 1 + n] == phrase)
 }
 
 /// "3:45" or "1:02:03" in seconds.
@@ -911,7 +945,8 @@ pub fn score(src: &Track, cand: &Track, rank_index: usize) -> Score {
     // ("Waka Waka (This Time for Africa)" over the Spanish "Waka Waka (Esto es Africa)").
     let full_title = 0.1 * dice(&title_sans_feat(&src.title), &title_sans_feat(&cand.title));
     let rank = value - GATE_PENALTY * gates.len() as f64 - credit_penalty + full_title;
-    Score { value, rank, gates, work: work_key(cand) }
+    let work = WorkKey { artist: cand.primary(), base: cp.base, version: cp.version };
+    Score { value, rank, gates, work }
 }
 
 /// Sort scored candidates best first (by `rank`, stable so YouTube's order breaks ties).

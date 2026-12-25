@@ -492,14 +492,19 @@ pub fn local_pool(state: &AppState) -> LocalPool {
 /// word by word (each query word against its best word of `cand`), the higher. A query held in
 /// `cand` whole scores 1.
 pub fn closeness(query: &str, cand: &str) -> f64 {
-    let (q, c) = (fold(query), fold(cand));
+    closeness_folded(&fold(query), cand)
+}
+
+/// [`closeness`] for a query already folded, to compare one with a whole library.
+fn closeness_folded(q: &str, cand: &str) -> f64 {
+    let c = fold(cand);
     if q.is_empty() || c.is_empty() {
         return 0.0;
     }
     if q.chars().count() >= 3 && format!(" {c} ").contains(&format!(" {q} ")) {
         return 1.0;
     }
-    let whole = strsim::jaro_winkler(&q, &c);
+    let whole = strsim::jaro_winkler(q, &c);
     let cw: Vec<&str> = c.split(' ').collect();
     let words: Vec<f64> = q
         .split(' ')
@@ -514,26 +519,30 @@ pub const LOCAL_MATCH: f64 = 0.86;
 
 /// Library matches for the query, best first.
 pub fn local_matches(pool: &LocalPool, q: &str) -> (Vec<SongItem>, Vec<BrowseItem>) {
-    let mut songs: Vec<(f64, SongItem)> = pool
+    let q = &fold(q);
+    let mut songs: Vec<(f64, &SongItem)> = pool
         .songs
         .iter()
         .map(|s| {
-            let score = closeness(q, &s.title)
-                .max(closeness(q, &s.artists))
-                .max(closeness(q, &format!("{} {}", s.title, s.artists)));
-            (score, s.clone())
+            let score = closeness_folded(q, &s.title)
+                .max(closeness_folded(q, &s.artists))
+                .max(closeness_folded(q, &format!("{} {}", s.title, s.artists)));
+            (score, s)
         })
         .filter(|(sc, _)| *sc >= LOCAL_MATCH)
         .collect();
     songs.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let mut cards: Vec<(f64, BrowseItem)> = pool
+    let mut cards: Vec<(f64, &BrowseItem)> = pool
         .cards
         .iter()
-        .map(|c| (closeness(q, &c.title), c.clone()))
+        .map(|c| (closeness_folded(q, &c.title), c))
         .filter(|(sc, _)| *sc >= LOCAL_MATCH)
         .collect();
     cards.sort_by(|a, b| b.0.total_cmp(&a.0));
-    (songs.into_iter().map(|x| x.1).take(50).collect(), cards.into_iter().map(|x| x.1).take(20).collect())
+    (
+        songs.into_iter().map(|x| x.1.clone()).take(50).collect(),
+        cards.into_iter().map(|x| x.1.clone()).take(20).collect(),
+    )
 }
 
 fn artist_card_of(t: &crate::stats::TopArtist) -> Option<BrowseItem> {

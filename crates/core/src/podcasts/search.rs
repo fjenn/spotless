@@ -18,12 +18,15 @@ const STOP: [&str; 6] = ["the", "a", "an", "podcast", "show", "with"];
 
 /// Lowercase, accents stripped, punctuation dropped, filler words ("the", "podcast") removed.
 pub fn norm(s: &str) -> String {
-    let folded: String = s
-        .nfkd()
-        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
-        .map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { ' ' })
-        .collect::<String>()
-        .to_lowercase();
+    let folded: String = if s.is_ascii() {
+        s.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { ' ' }).collect()
+    } else {
+        s.nfkd()
+            .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
+            .map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { ' ' })
+            .collect::<String>()
+            .to_lowercase()
+    };
     let words: Vec<&str> = folded.split_whitespace().filter(|w| !STOP.contains(w)).collect();
     if words.is_empty() {
         folded.split_whitespace().collect::<Vec<_>>().join(" ")

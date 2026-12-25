@@ -411,3 +411,36 @@ fn search_artist_query_blends_the_artist_page_top_songs() {
     assert_eq!(ids(&apply_artist_top_songs("7 rings", ranked.clone(), "Ariana Grande", &top)), ids(&ranked));
     assert_eq!(ids(&apply_artist_top_songs("ariana grande", ranked.clone(), "Ariana", &top)), ids(&ranked));
 }
+
+/// The ASCII path of `norm` and the allocation-free `has_phrase` answer what the general ones do.
+#[test]
+fn plain_ascii_shortcuts_change_nothing() {
+    use unicode_normalization::UnicodeNormalization;
+    let general = |s: &str| {
+        let mut out = String::new();
+        for c in s.nfkd() {
+            match c {
+                '\'' | '`' => {}
+                '&' | '+' => out.push_str(" and "),
+                _ if c.is_alphanumeric() => out.extend(c.to_lowercase()),
+                _ => out.push(' '),
+            }
+        }
+        out.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    // Every string of up to five of these, so every neighbour of every special case.
+    let alphabet = ['a', 'B', '7', ' ', '\'', '&', '-', '\t'];
+    let mut all = vec![String::new()];
+    for from in 0.. {
+        let Some(s) = all.get(from).cloned() else { break };
+        assert_eq!(norm(&s), general(&s), "{s:?}");
+        if s.len() < 5 {
+            all.extend(alphabet.iter().map(|c| format!("{s}{c}")));
+        }
+    }
+    for hay in ["", " ", "  ", " live ", " alive ", " la la ", " xla la la ", " live", " é live "] {
+        for phrase in ["", "live", "la la", "é", "a longer phrase than the title"] {
+            assert_eq!(has_phrase(hay, phrase), hay.contains(&format!(" {phrase} ")), "{hay:?} {phrase:?}");
+        }
+    }
+}
