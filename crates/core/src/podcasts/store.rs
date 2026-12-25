@@ -218,6 +218,14 @@ pub fn set_feed_state(conn: &Connection, show_id: &str, s: &FeedState) -> rusqli
 pub fn upsert_episodes(conn: &Connection, eps: &[Episode]) -> rusqlite::Result<Vec<String>> {
     let now = now_secs();
     let mut fresh = Vec::new();
+    // One commit for the whole feed. A row that fails still leaves the ones before it stored.
+    let tx = if conn.is_autocommit() {
+        let mut tx = conn.unchecked_transaction()?;
+        tx.set_drop_behavior(rusqlite::DropBehavior::Commit);
+        Some(tx)
+    } else {
+        None
+    };
     let mut ins = conn.prepare_cached(
         "INSERT OR IGNORE INTO podcast_episodes(id, show_id, show_title, title, published_at,
            duration_s, description, thumbnail, video_id, enclosure_url, guid, is_video, first_seen,
@@ -271,6 +279,9 @@ pub fn upsert_episodes(conn: &Connection, eps: &[Episode]) -> rusqlite::Result<V
         } else {
             upd.execute(p)?;
         }
+    }
+    if let Some(tx) = tx {
+        tx.commit()?;
     }
     Ok(fresh)
 }
