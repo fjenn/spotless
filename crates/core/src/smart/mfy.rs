@@ -539,7 +539,7 @@ pub async fn refresh(state: &AppState, force: bool) -> bool {
 async fn refresh_inner(state: &AppState, force: bool) -> bool {
     let db = &state.db;
     let now = super::now_secs();
-    let signals = super::taste::load_signals(db).len();
+    let signals = super::taste::signal_count(db);
     let stored: HashMap<String, Mfy> = load_all(db).into_iter().map(|m| (m.id.clone(), m)).collect();
     let stale = |id: &str, _kind: Kind| match stored.get(id) {
         // ── stream: canonical ── a list built before the canonical pass, holding music videos.
@@ -773,7 +773,7 @@ pub async fn cards(state: &std::sync::Arc<AppState>) -> Vec<MfyCard> {
     let db = &state.db;
     let now = super::now_secs();
     let all = load_all(db);
-    let signals = super::taste::load_signals(db).len();
+    let signals = super::taste::signal_count(db);
     if all.is_empty() && signals > 0 {
         refresh(state, false).await;
         return load_all(db).iter().map(Mfy::card).collect();

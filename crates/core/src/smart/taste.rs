@@ -182,18 +182,50 @@ fn durable_decay(now: i64, at: i64) -> f64 {
 
 /// The profile from a list of signals (pure, for tests and the offline harness).
 pub fn compute(signals: &[Signal], now: i64) -> Taste {
-    let mut taste = Taste::default();
-    let mut last_play: HashMap<&str, i64> = HashMap::new();
-    let mut sorted: Vec<&Signal> = signals.iter().collect();
-    sorted.sort_by_key(|s| s.at);
-    for s in sorted {
+    let events = signals
+        .iter()
+        .map(|s| Event {
+            video_id: &s.video_id,
+            artist_key: &s.artist_key,
+            artist_name: &s.artist_name,
+            at: s.at,
+            kind: s.kind,
+        })
+        .collect();
+    compute_events(events, now)
+}
+
+/// A [`Signal`] that borrows its song: a long history is a few thousand songs many times over.
+struct Event<'a> {
+    video_id: &'a str,
+    artist_key: &'a str,
+    artist_name: &'a str,
+    at: i64,
+    kind: SignalKind,
+}
+
+fn compute_events(mut events: Vec<Event>, now: i64) -> Taste {
+    #[derive(Default)]
+    struct Track<'a> {
+        score: f64,
+        /// Something other than a follow named it.
+        heard: bool,
+        last_play: Option<i64>,
+        artist: Option<&'a str>,
+    }
+    let mut tracks: HashMap<&str, Track> = HashMap::new();
+    // artist key -> (score, the first name seen for it)
+    let mut artists: HashMap<&str, (f64, &str)> = HashMap::new();
+    events.sort_by_key(|s| s.at);
+    for s in &events {
+        let track = tracks.entry(s.video_id).or_default();
         let w = match s.kind {
             SignalKind::Play { secs, duration, .. } => {
                 let mut w = 1.0;
                 if duration.is_some_and(|d| d > 0.0 && secs >= d * COMPLETE_SHARE) {
                     w += 1.0;
                 }
-                if let Some(prev) = last_play.insert(&s.video_id, s.at) {
+                if let Some(prev) = track.last_play.replace(s.at) {
                     if s.at - prev < 86_400 {
                         w += 1.0;
                     }
@@ -225,28 +257,33 @@ pub fn compute(signals: &[Signal], now: i64) -> Taste {
             _ => decay(now, s.at),
         };
         if s.kind != SignalKind::Follow {
-            *taste.tracks.entry(s.video_id.clone()).or_default() += w;
+            track.score += w;
+            track.heard = true;
         }
         if !s.artist_key.is_empty() {
-            *taste.artists.entry(s.artist_key.clone()).or_default() += w;
-            taste.artist_names.entry(s.artist_key.clone()).or_insert_with(|| s.artist_name.clone());
+            artists.entry(s.artist_key).or_insert((0.0, s.artist_name)).0 += w;
             if s.kind != SignalKind::Follow {
-                taste.track_artist.insert(s.video_id.clone(), s.artist_key.clone());
+                track.artist = Some(s.artist_key);
             }
         }
     }
+    let mut taste = Taste {
+        tracks: HashMap::with_capacity(tracks.len()),
+        artists: HashMap::with_capacity(artists.len()),
+        artist_names: HashMap::with_capacity(artists.len()),
+        track_artist: HashMap::with_capacity(tracks.len()),
+    };
+    for (id, t) in tracks.into_iter().filter(|(_, t)| t.heard) {
+        taste.tracks.insert(id.to_owned(), t.score);
+        if let Some(artist) = t.artist {
+            taste.track_artist.insert(id.to_owned(), artist.to_owned());
+        }
+    }
+    for (key, (score, name)) in artists {
+        taste.artists.insert(key.to_owned(), score);
+        taste.artist_names.insert(key.to_owned(), name.to_owned());
+    }
     taste
-}
-
-fn signal_from_song(json: &str, at: i64, kind: SignalKind) -> Option<Signal> {
-    let s: SongItem = serde_json::from_str(json).ok()?;
-    Some(Signal {
-        artist_key: super::shuffle::artist_key(&s),
-        artist_name: display_artist(&s),
-        video_id: s.video_id,
-        at,
-        kind,
-    })
 }
 
 /// The first credited artist as written.
@@ -259,124 +296,188 @@ pub fn display_artist(s: &SongItem) -> String {
         .unwrap_or_else(|| s.artists.split([',', '&']).next().unwrap_or("").trim().to_owned())
 }
 
-/// Every signal on record, private plays left out.
-pub fn load_signals(db: &Db) -> Vec<Signal> {
-    let mut out = Vec::new();
-    db.with_conn(|c| {
-        // Counted plays; the ones a Spotify import wrote are marked in `imported_plays` (import2).
-        let with_import = c
-            .prepare(
-                "SELECT s.song_json, l.played_at, l.secs,
-                        l.id IN (SELECT listen_id FROM imported_plays WHERE listen_id IS NOT NULL)
-                 FROM listens l
-                 JOIN listen_songs s ON s.video_id = l.video_id
-                 WHERE l.id NOT IN (SELECT listen_id FROM smart_private_listens)",
-            )
-            .or_else(|_| {
-                c.prepare(
-                    "SELECT s.song_json, l.played_at, l.secs, 0 FROM listens l
-                     JOIN listen_songs s ON s.video_id = l.video_id
-                     WHERE l.id NOT IN (SELECT listen_id FROM smart_private_listens)",
-                )
-            });
-        if let Ok(mut st) = with_import {
-            let rows = st.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)? != 0,
-                ))
-            });
-            if let Ok(rows) = rows {
-                // stream: perf — a history repeats its songs many times over, and each row used to
-                // be parsed twice (a Value for the duration, then a SongItem). Parse each song once:
-                // 60k listens over 4k songs went from 967 ms to 186 ms (debug build), all of it
-                // under the DB lock that every other command waits on.
-                let mut parsed: HashMap<String, Option<(String, String, String, Option<f64>)>> =
-                    HashMap::new();
-                for (json, at, secs, imported) in rows.flatten() {
-                    let song = parsed.entry(json).or_insert_with_key(|json| {
-                        let s: SongItem = serde_json::from_str(json).ok()?;
-                        let dur = s.duration.as_deref().and_then(identity::secs);
-                        Some((super::shuffle::artist_key(&s), display_artist(&s), s.video_id, dur))
-                    });
-                    if let Some((artist_key, artist_name, video_id, dur)) = song {
-                        out.push(Signal {
-                            artist_key: artist_key.clone(),
-                            artist_name: artist_name.clone(),
-                            video_id: video_id.clone(),
-                            at,
-                            kind: SignalKind::Play { secs: secs as f64, duration: *dur, imported },
-                        });
+/// Who a signal is about.
+struct Subject {
+    video_id: String,
+    artist_key: String,
+    artist_name: String,
+    duration: Option<f64>,
+}
+
+/// Read from a stored `SongItem` without building the rest of it.
+fn subject(json: &str) -> Option<Subject> {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        video_id: String,
+        #[serde(rename = "title")]
+        _title: serde::de::IgnoredAny,
+        artists: String,
+        #[serde(default)]
+        artist_id: Option<String>,
+        #[serde(default)]
+        artist_runs: Vec<innertube::models::metadata::ArtistRun>,
+        #[serde(default)]
+        duration: Option<String>,
+    }
+    let r: Row = serde_json::from_str(json).ok()?;
+    let s = SongItem {
+        artists: r.artists,
+        artist_id: r.artist_id,
+        artist_runs: r.artist_runs,
+        ..Default::default()
+    };
+    Some(Subject {
+        artist_key: super::shuffle::artist_key(&s),
+        artist_name: display_artist(&s),
+        video_id: r.video_id,
+        duration: r.duration.as_deref().and_then(identity::secs),
+    })
+}
+
+/// Every signal on record, private plays and excluded tracks left out: `(subject, at, kind)`.
+#[derive(Default)]
+struct History {
+    subjects: Vec<Subject>,
+    signals: Vec<(usize, i64, SignalKind)>,
+}
+
+impl History {
+    fn push(&mut self, subject: Subject, at: i64, kind: SignalKind) {
+        self.signals.push((self.subjects.len(), at, kind));
+        self.subjects.push(subject);
+    }
+
+    fn load(db: &Db) -> History {
+        let mut h = History::default();
+        db.with_conn(|c| {
+            h.plays(c);
+            // Skips.
+            if let Ok(mut st) = c.prepare(
+                "SELECT video_id, COALESCE(artist_key, ''), COALESCE(artist, ''), secs, from_rec, at
+                 FROM smart_events WHERE kind = 'skip' AND private = 0",
+            ) {
+                let rows = st.query_map([], |r| {
+                    let who = Subject {
+                        video_id: r.get(0)?,
+                        artist_key: r.get(1)?,
+                        artist_name: r.get(2)?,
+                        duration: None,
+                    };
+                    let kind = SignalKind::Skip { secs: r.get(3)?, from_rec: r.get::<_, i64>(4)? != 0 };
+                    Ok((who, r.get(5)?, kind))
+                });
+                for (who, at, kind) in rows.into_iter().flatten().flatten() {
+                    h.push(who, at, kind);
+                }
+            }
+            // Playlist adds.
+            if let Ok(mut st) = c.prepare("SELECT song_json, added_at FROM local_playlist_tracks") {
+                let rows = st.query_map([], |r| Ok((subject(r.get_ref(0)?.as_str()?), r.get(1)?)));
+                for (who, at) in rows.into_iter().flatten().flatten() {
+                    if let Some(who) = who {
+                        h.push(who, at, SignalKind::PlaylistAdd);
                     }
                 }
             }
-        }
-        // Skips.
-        if let Ok(mut st) = c.prepare(
-            "SELECT video_id, COALESCE(artist_key, ''), COALESCE(artist, ''), secs, from_rec, at
-             FROM smart_events WHERE kind = 'skip' AND private = 0",
-        ) {
-            let rows = st.query_map([], |r| {
-                Ok(Signal {
-                    video_id: r.get(0)?,
-                    artist_key: r.get(1)?,
-                    artist_name: r.get(2)?,
-                    at: r.get(5)?,
-                    kind: SignalKind::Skip { secs: r.get(3)?, from_rec: r.get::<_, i64>(4)? != 0 },
-                })
-            });
-            if let Ok(rows) = rows {
-                out.extend(rows.flatten());
-            }
-        }
-        // Playlist adds.
-        if let Ok(mut st) = c.prepare("SELECT song_json, added_at FROM local_playlist_tracks") {
-            let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)));
-            if let Ok(rows) = rows {
-                for (json, at) in rows.flatten() {
-                    out.extend(signal_from_song(&json, at, SignalKind::PlaylistAdd));
+            // Followed artists (stream library's `library_items`; Spotify import writes them too).
+            if let Ok(mut st) =
+                c.prepare("SELECT id, title, added_at FROM library_items WHERE kind = 'artist'")
+            {
+                let rows = st.query_map([], |r| {
+                    let who = Subject {
+                        video_id: String::new(),
+                        artist_key: r.get(0)?,
+                        artist_name: r.get(1)?,
+                        duration: None,
+                    };
+                    Ok((who, r.get(2)?))
+                });
+                for (who, at) in rows.into_iter().flatten().flatten() {
+                    h.push(who, at, SignalKind::Follow);
                 }
             }
-        }
-    });
-    // Followed artists (stream library's `library_items`; Spotify import writes them too).
-    db.with_conn(|c| {
-        if let Ok(mut st) =
-            c.prepare("SELECT id, title, added_at FROM library_items WHERE kind = 'artist'")
-        {
-            let rows = st.query_map([], |r| {
-                Ok(Signal {
-                    video_id: String::new(),
-                    artist_key: r.get(0)?,
-                    artist_name: r.get(1)?,
-                    at: r.get(2)?,
-                    kind: SignalKind::Follow,
-                })
-            });
-            if let Ok(rows) = rows {
-                out.extend(rows.flatten());
-            }
-        }
-    });
-    // Likes.
-    use super::library::Library;
-    for (id, at, json) in super::library::DbLibrary(db).liked() {
-        let at = if at > 0 { at } else { super::now_secs() };
-        match json.as_deref().and_then(|j| signal_from_song(j, at, SignalKind::Like)) {
-            Some(s) => out.push(s),
-            None => out.push(Signal {
+        });
+        // Likes.
+        use super::library::Library;
+        for (id, at, json) in super::library::DbLibrary(db).liked() {
+            let at = if at > 0 { at } else { super::now_secs() };
+            let who = json.as_deref().and_then(subject).unwrap_or_else(|| Subject {
                 video_id: id,
                 artist_key: String::new(),
                 artist_name: String::new(),
-                at,
-                kind: SignalKind::Like,
-            }),
+                duration: None,
+            });
+            h.push(who, at, SignalKind::Like);
+        }
+        let excluded = excluded_tracks(db); // ── lane magic-d1 ──
+        if !excluded.is_empty() {
+            let subjects = &h.subjects;
+            h.signals.retain(|(who, _, kind)| !is_excluded(&excluded, &subjects[*who].video_id, *kind));
+        }
+        h
+    }
+
+    /// Counted plays; the ones a Spotify import wrote are marked in `imported_plays` (import2).
+    /// A history repeats its songs many times over, so each song is read and parsed once and its
+    /// plays only point at it: all of this runs under the DB lock every other command waits on.
+    fn plays(&mut self, c: &rusqlite::Connection) {
+        let mut songs: HashMap<String, usize> = HashMap::new();
+        if let Ok(mut st) = c.prepare("SELECT video_id, song_json FROM listen_songs") {
+            let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, subject(r.get_ref(1)?.as_str()?))));
+            for (id, who) in rows.into_iter().flatten().flatten() {
+                if let Some(who) = who {
+                    songs.insert(id, self.subjects.len());
+                    self.subjects.push(who);
+                }
+            }
+        }
+        // By id: plays of the same second keep the order they were recorded in.
+        let plays = |imported: &str| {
+            format!(
+                "SELECT video_id, played_at, secs, {imported} FROM listens
+                 WHERE id NOT IN (SELECT listen_id FROM smart_private_listens) ORDER BY id"
+            )
+        };
+        let Ok(mut st) = c
+            .prepare(&plays("id IN (SELECT listen_id FROM imported_plays WHERE listen_id IS NOT NULL)"))
+            .or_else(|_| c.prepare(&plays("0")))
+        else {
+            return;
+        };
+        let rows = st.query_map([], |r| {
+            let who = songs.get(r.get_ref(0)?.as_str()?).copied();
+            Ok((who, r.get(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)? != 0))
+        });
+        for (who, at, secs, imported) in rows.into_iter().flatten().flatten() {
+            if let Some(who) = who {
+                let duration = self.subjects[who].duration;
+                self.signals.push((who, at, SignalKind::Play { secs: secs as f64, duration, imported }));
+            }
         }
     }
-    drop_excluded(&mut out, &excluded_tracks(db)); // ── lane magic-d1 ──
-    out
+}
+
+/// Every signal on record, private plays left out.
+pub fn load_signals(db: &Db) -> Vec<Signal> {
+    let h = History::load(db);
+    h.signals
+        .iter()
+        .map(|&(who, at, kind)| {
+            let s = &h.subjects[who];
+            Signal {
+                video_id: s.video_id.clone(),
+                artist_key: s.artist_key.clone(),
+                artist_name: s.artist_name.clone(),
+                at,
+                kind,
+            }
+        })
+        .collect()
+}
+
+/// How many signals are on record: `load_signals(db).len()`.
+pub fn signal_count(db: &Db) -> usize {
+    History::load(db).signals.len()
 }
 
 // ── lane magic-d1 ── "Exclude from your taste profile" (MAGIC-GAPS #16) ──────────────────────
@@ -459,20 +560,34 @@ fn excluded_tracks(db: &Db) -> std::collections::HashSet<String> {
     })
 }
 
-/// Drop what an exclusion covers: plays, skips and playlist adds of excluded tracks.
-fn drop_excluded(signals: &mut Vec<Signal>, excluded: &std::collections::HashSet<String>) {
-    if excluded.is_empty() {
-        return;
-    }
-    signals.retain(|s| {
-        !(matches!(s.kind, SignalKind::Play { .. } | SignalKind::Skip { .. } | SignalKind::PlaylistAdd)
-            && excluded.contains(&s.video_id))
-    });
+/// What an exclusion covers: plays, skips and playlist adds of excluded tracks.
+fn is_excluded(
+    excluded: &std::collections::HashSet<String>,
+    video_id: &str,
+    kind: SignalKind,
+) -> bool {
+    matches!(kind, SignalKind::Play { .. } | SignalKind::Skip { .. } | SignalKind::PlaylistAdd)
+        && excluded.contains(video_id)
 }
 
 /// The profile now. Cheap enough to compute per request (one pass over the history).
 pub fn profile(db: &Db) -> Taste {
-    compute(&load_signals(db), super::now_secs())
+    let h = History::load(db);
+    let events = h
+        .signals
+        .iter()
+        .map(|&(who, at, kind)| {
+            let s = &h.subjects[who];
+            Event {
+                video_id: &s.video_id,
+                artist_key: &s.artist_key,
+                artist_name: &s.artist_name,
+                at,
+                kind,
+            }
+        })
+        .collect();
+    compute_events(events, super::now_secs())
 }
 
 #[cfg(test)]
@@ -590,7 +705,8 @@ mod tests {
         ];
         set_excluded(&db, "LOCALPLAYLIST:1", "playlist", Some("Kids"), &["kid1".into(), "kid2".into()], true);
         assert_eq!(excluded_ids(&db), ["LOCALPLAYLIST:1"]);
-        drop_excluded(&mut signals, &excluded_tracks(&db));
+        let excluded = excluded_tracks(&db);
+        signals.retain(|s| !is_excluded(&excluded, &s.video_id, s.kind));
         let left: Vec<(&str, SignalKind)> = signals.iter().map(|s| (s.video_id.as_str(), s.kind)).collect();
         assert_eq!(left.len(), 2);
         assert!(left.iter().any(|(id, k)| *id == "kid2" && *k == SignalKind::Like));
@@ -639,6 +755,31 @@ mod tests {
         track_ended(&db, 3.0, None);
         let sigs = load_signals(&db);
         assert_eq!(sigs.len(), 2);
+    }
+
+    #[test]
+    fn the_profile_reads_the_same_history_load_signals_does() {
+        let db = super::super::test_db();
+        let mk = |id: &str, artist: &str| crate::identity::tests::song(id, "Song", artist, None, "3:00");
+        let json = |id: &str, artist: &str| serde_json::to_string(&mk(id, artist)).unwrap();
+        // Two songs in the same second, a repeat, and a play whose song can't be read.
+        db.record_listen("b", &json("b", "Beta"), NOW, 170).unwrap();
+        db.record_listen("a", &json("a", "Alpha"), NOW, 20).unwrap();
+        db.record_listen("b", &json("b", "Beta feat. X"), NOW + 60, 100).unwrap();
+        db.record_listen("broken", "{}", NOW, 100).unwrap();
+        crate::library::like(&db.conn(), vec![mk("a", "Alpha"), mk("c", "Gamma")], NOW).unwrap();
+        let signals = load_signals(&db);
+        assert_eq!(signals.len(), 5);
+        assert_eq!(signal_count(&db), signals.len());
+        let plays: Vec<&str> = signals.iter().take(3).map(|s| s.video_id.as_str()).collect();
+        assert_eq!(plays, ["b", "a", "b"], "in the order they were recorded");
+        let (got, want) = (profile(&db), compute(&signals, super::super::now_secs()));
+        assert_eq!(got.tracks.len(), 3);
+        for (id, score) in &want.tracks {
+            assert!((got.track(id) - score).abs() < 1e-6, "{id}");
+        }
+        assert_eq!(got.track_artist, want.track_artist);
+        assert_eq!(got.artist_names, want.artist_names);
     }
 
     /// `cargo test -p limusic-app --lib bench_profile_big_history -- --ignored --nocapture`
