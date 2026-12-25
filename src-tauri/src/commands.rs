@@ -732,7 +732,8 @@ pub fn play_counts(state: St<'_>) -> std::collections::HashMap<String, i64> {
     api::play_counts(&state)
 }
 
-#[tauri::command]
+/// `async`: off the main thread, which draws the window. A long history takes tens of ms and up.
+#[tauri::command(async)]
 pub fn listening_stats(state: St<'_>, since: i64) -> crate::stats::Stats {
     api::listening_stats(&state, since)
 }
@@ -1016,7 +1017,7 @@ use encore_core::smart::{smartshuffle::Enhance, tags::LikedChips};
 
 /// Liked Songs' genre and mood chips from the cached tags. Starts the background lookup for
 /// untagged likes; `smart-tags-changed` carries the chips again as they fill in.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn smart_tags_liked(state: St<'_>) -> LikedChips {
     encore_core::smart::tags::liked_chips(state.inner())
 }
