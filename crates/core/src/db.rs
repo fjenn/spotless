@@ -196,6 +196,9 @@ impl Db {
                 secs      INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS listens_played_at ON listens(played_at);
+            -- Everything per song (Recents, Home, taste, the stats page) is answered from this
+            -- index alone, already grouped.
+            CREATE INDEX IF NOT EXISTS listens_song ON listens(video_id, played_at, secs);
             CREATE TABLE IF NOT EXISTS listen_songs (
                 video_id  TEXT PRIMARY KEY,
                 song_json TEXT NOT NULL
@@ -1031,11 +1034,12 @@ impl Db {
         let conn = self.0.lock().unwrap();
         let mut out = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
-            "SELECT s.song_json, COUNT(*) AS plays, MAX(l.played_at) AS last
-             FROM listens l JOIN listen_songs s ON s.video_id = l.video_id
-             WHERE l.played_at >= ?1 AND l.video_id NOT LIKE 'LOCAL:%'
-             GROUP BY l.video_id
-             ORDER BY plays DESC, last DESC
+            // `+`: see `last_played`.
+            "SELECT s.song_json, g.plays
+             FROM (SELECT video_id, COUNT(*) AS plays, MAX(played_at) AS last FROM listens
+                   WHERE played_at >= ?1 AND video_id NOT LIKE 'LOCAL:%' GROUP BY +video_id) g
+             CROSS JOIN listen_songs s ON s.video_id = g.video_id
+             ORDER BY g.plays DESC, g.last DESC
              LIMIT ?2",
         ) {
             if let Ok(rows) = stmt
@@ -1066,9 +1070,12 @@ impl Db {
     /// When each song heard since `since` was last heard. Radio pages put these behind the songs
     /// you haven't heard (`AppState::freshen_radio`).
     pub fn last_played(&self, since: i64) -> Vec<(String, i64)> {
+        // A window reads its few rows by date; the `+` keeps SQLite from walking all of
+        // `listens_song` to save itself the grouping, which only pays for the whole history.
+        let group = if since > 0 { "+video_id" } else { "video_id" };
         all(
             &self.0.lock().unwrap(),
-            "SELECT video_id, MAX(played_at) FROM listens WHERE played_at >= ?1 GROUP BY video_id",
+            &format!("SELECT video_id, MAX(played_at) FROM listens WHERE played_at >= ?1 GROUP BY {group}"),
             [since],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -1571,13 +1578,12 @@ const HEARD: &str =
 fn songs(conn: &Connection, since: i64, now: i64) -> Vec<(String, i64, i64, i64)> {
     all(
         conn,
-        "WITH firsts AS (SELECT video_id, MIN(played_at) AS first FROM listens GROUP BY video_id)
-         SELECT s.song_json, COUNT(*), SUM(l.secs), f.first
-         FROM listens l
-         JOIN listen_songs s ON s.video_id = l.video_id
-         JOIN firsts f ON f.video_id = l.video_id
-         WHERE l.played_at >= ?1 AND l.played_at < ?2
-         GROUP BY l.video_id",
+        // Grouped before the join, so a song's JSON is read once and not once per play.
+        "SELECT s.song_json, g.plays, g.secs,
+                (SELECT MIN(f.played_at) FROM listens f WHERE f.video_id = g.video_id)
+         FROM (SELECT video_id, COUNT(*) AS plays, SUM(secs) AS secs FROM listens
+               WHERE played_at >= ?1 AND played_at < ?2 GROUP BY video_id) g
+         CROSS JOIN listen_songs s ON s.video_id = g.video_id",
         [since, now],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )

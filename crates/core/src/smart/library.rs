@@ -154,10 +154,6 @@ pub fn is_blocked(db: &Db, s: &SongItem) -> bool {
     Filter::load(db).is_blocked(s)
 }
 
-pub fn liked_ids(db: &Db) -> HashSet<String> {
-    DbLibrary(db).liked().into_iter().map(|(id, _, _)| id).collect()
-}
-
 #[allow(dead_code)]
 pub fn private_session(db: &Db) -> bool {
     DbLibrary(db).private_session()

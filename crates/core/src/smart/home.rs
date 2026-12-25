@@ -139,9 +139,12 @@ pub struct Heard {
 pub fn recent_songs(db: &Db, limit: usize) -> Vec<Heard> {
     db.with_conn(|c| {
         let Ok(mut st) = c.prepare(
-            "SELECT s.song_json, MAX(l.played_at) AS last, COUNT(*)
-             FROM listens l JOIN listen_songs s ON s.video_id = l.video_id
-             GROUP BY l.video_id ORDER BY last DESC LIMIT ?1",
+            // Grouped before the join, so a song's JSON is read once and not once per play.
+            "SELECT s.song_json, g.last, g.plays
+             FROM (SELECT video_id, MAX(played_at) AS last, COUNT(*) AS plays
+                   FROM listens GROUP BY video_id) g
+             CROSS JOIN listen_songs s ON s.video_id = g.video_id
+             ORDER BY g.last DESC LIMIT ?1",
         ) else {
             return Vec::new();
         };
@@ -512,7 +515,7 @@ pub fn local_shelves(db: &Db, taste: &Taste, filter: &Filter) -> Vec<Shelf> {
     let ctx = with_started(db, ctx);
     let episodes = episode_shortcuts(db, super::now_secs());
     let shortcuts =
-        shortcut_tiles(!super::library::liked_ids(db).is_empty(), &ctx, &episodes);
+        shortcut_tiles(db.with_conn(crate::library::has_likes), &ctx, &episodes);
     if shortcuts.len() >= 2 {
         shelves.push(shelf("shortcuts", "", "shortcuts", "local", shortcuts));
     }

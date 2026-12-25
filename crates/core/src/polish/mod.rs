@@ -51,8 +51,11 @@ pub fn migrate(db: &Db) {
                 json        TEXT NOT NULL,
                 at          INTEGER NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS polish_listen_contexts_key ON polish_listen_contexts(context_key);
-            CREATE INDEX IF NOT EXISTS polish_listen_contexts_video ON polish_listen_contexts(video_id);
+            CREATE INDEX IF NOT EXISTS polish_listen_contexts_key_at ON polish_listen_contexts(context_key, at);
+            CREATE INDEX IF NOT EXISTS polish_listen_contexts_video_at ON polish_listen_contexts(video_id, at);
+            -- Covered by the two above.
+            DROP INDEX IF EXISTS polish_listen_contexts_key;
+            DROP INDEX IF EXISTS polish_listen_contexts_video;
             -- RSS episode id (PODURL:…) -> its YouTube twin. `video_id` NULL = looked, none found.
             CREATE TABLE IF NOT EXISTS polish_pod_twins (
                 id         TEXT PRIMARY KEY,

@@ -463,6 +463,10 @@ pub fn liked_ids(conn: &Connection) -> Vec<String> {
     })
 }
 
+pub fn has_likes(conn: &Connection) -> bool {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM liked_songs)", [], |r| r.get(0)).unwrap_or(false)
+}
+
 pub fn liked_count(conn: &Connection) -> i64 {
     conn.query_row("SELECT COUNT(*) FROM liked_songs", [], |r| r.get(0)).unwrap_or(0)
 }
@@ -1653,9 +1657,10 @@ pub fn recent_tracks(conn: &Connection, limit: usize) -> Vec<RecentTrack> {
         conn,
         // Podcast episodes are kept apart from songs (`episode_listens`), but Recents is
         // everything you played, as in Spotify.
-        "SELECT s.song_json, MAX(l.played_at) AS last, COUNT(*) FROM listens l
-         JOIN listen_songs s ON s.video_id = l.video_id
-         GROUP BY l.video_id
+        "SELECT s.song_json, g.last AS last, g.plays
+         FROM (SELECT video_id, MAX(played_at) AS last, COUNT(*) AS plays
+               FROM listens GROUP BY video_id) g
+         CROSS JOIN listen_songs s ON s.video_id = g.video_id
          UNION ALL
          SELECT (SELECT j.song_json FROM episode_listens j WHERE j.video_id = e.video_id
                  ORDER BY j.played_at DESC LIMIT 1), MAX(e.played_at) AS last, COUNT(*)
