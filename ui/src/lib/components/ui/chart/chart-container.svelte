@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { setSettings } from "layerchart";
 	import { cn, type WithElementRef } from "$lib/utils.js";
 	import ChartStyle from "./chart-style.svelte";
 	import { setChartContext, type ChartConfig } from "./chart-utils.js";
@@ -24,6 +25,11 @@
 			return config;
 		},
 	});
+
+	// Each chart gets its own LayerChart settings (the defaults). Without them it uses one shared
+	// object, which stays subscribed to by every chart that ever closed and keeps their pages in
+	// memory.
+	setSettings({});
 </script>
 
 <div

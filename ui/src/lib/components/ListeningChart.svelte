@@ -16,7 +16,10 @@
 		peak
 	}: { bars: Bar[]; monthly: boolean; peak?: string } = $props();
 
-	const tag = $derived(tagOf(currentLocale.id));
+	// The language is read once, not in a `$derived`: LayerChart reads the props it was given again
+	// while it is torn down, which re-subscribed them to the app-wide locale for good and kept every
+	// visit's page in memory.
+	const tag = tagOf(currentLocale.id);
 	const fmt = (opts: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(tag, opts);
 
 	// A label every few bars, counted back from today so the newest bar is always named. Seven a
@@ -43,9 +46,9 @@
 
 	// The tooltip only takes the formatter below for a series with a label; without one it prints
 	// the raw seconds.
-	const config = $derived({
+	const config = {
 		secs: { label: t('stats.activity'), color: 'var(--primary)' }
-	} satisfies Chart.ChartConfig);
+	} satisfies Chart.ChartConfig;
 
 	let context = $state<ChartState>();
 </script>
