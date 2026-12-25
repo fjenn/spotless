@@ -887,7 +887,10 @@ fn order(conn: &Connection, key: i64) -> rusqlite::Result<Vec<i64>> {
 }
 
 fn write_order(conn: &Connection, ids: &[i64]) -> rusqlite::Result<()> {
-    let mut stmt = conn.prepare("UPDATE local_playlist_tracks SET pos = ?1 WHERE id = ?2")?;
+    // Rows already in place are left alone: each real write also moves an index entry and runs
+    // the sync triggers, and most edits only shift part of the list.
+    let mut stmt = conn
+        .prepare_cached("UPDATE local_playlist_tracks SET pos = ?1 WHERE id = ?2 AND pos IS NOT ?1")?;
     for (pos, id) in ids.iter().enumerate() {
         stmt.execute(params![pos as i64, id])?;
     }
@@ -901,31 +904,46 @@ fn touch(conn: &Connection, key: i64, now: i64) -> rusqlite::Result<()> {
 
 /// The playlist's tracks in order.
 pub fn entries(conn: &Connection, id: &str) -> R<Vec<PlaylistEntry>> {
-    let key = live_key(conn, id)?;
-    let rows: Vec<(i64, String, i64)> = try_all(
+    entries_where(conn, live_key(conn, id)?, |_| true)
+}
+
+/// [`entries`], reading only the rows `wanted` picks. Positions are still the playlist's.
+fn entries_where(
+    conn: &Connection,
+    key: i64,
+    wanted: impl Fn(i64) -> bool,
+) -> R<Vec<PlaylistEntry>> {
+    let rows: Vec<Option<PlaylistEntry>> = try_all(
         conn,
         "SELECT id, song_json, added_at FROM local_playlist_tracks WHERE playlist_id = ?1
          ORDER BY pos, id",
         [key],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )
-    .map_err(err)?;
-    Ok(rows
-        .into_iter()
-        .enumerate()
-        .filter_map(|(i, (row, json, added_at))| {
-            let song: SongItem = serde_json::from_str(&json).ok()?;
-            Some(PlaylistEntry {
+        |r| {
+            let row: i64 = r.get(0)?;
+            if !wanted(row) {
+                return Ok(None);
+            }
+            let added_at: i64 = r.get(2)?;
+            let Ok(song) = serde_json::from_str::<SongItem>(r.get_ref(1)?.as_str()?) else {
+                return Ok(None);
+            };
+            Ok(Some(PlaylistEntry {
                 row_id: row,
-                position: i as i64,
+                position: 0,
                 added_at,
                 song: SongItem {
                     set_video_id: Some(row.to_string()),
                     added_at: Some(added_at),
                     ..song
                 },
-            })
-        })
+            }))
+        },
+    )
+    .map_err(err)?;
+    Ok(rows
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, e)| e.map(|e| PlaylistEntry { position: i as i64, ..e }))
         .collect())
 }
 
@@ -994,7 +1012,8 @@ pub fn add(
         }
         let song = clean(song);
         let json = serde_json::to_string(&song).map_err(err)?;
-        tx.execute(
+        execute_cached(
+            &tx,
             "INSERT INTO local_playlist_tracks(playlist_id, video_id, song_json, added_at, pos)
              VALUES(?1, ?2, ?3, ?4,
                  (SELECT COALESCE(MAX(pos), -1) + 1 FROM local_playlist_tracks WHERE playlist_id = ?1))",
@@ -1003,13 +1022,11 @@ pub fn add(
         .map_err(err)?;
         new_rows.push(tx.last_insert_rowid());
     }
+    let is_new: HashSet<i64> = new_rows.iter().copied().collect();
     if !new_rows.is_empty() {
         if let Some(at) = position {
-            let mut ids: Vec<i64> = order(&tx, key)
-                .map_err(err)?
-                .into_iter()
-                .filter(|r| !new_rows.contains(r))
-                .collect();
+            let mut ids: Vec<i64> =
+                order(&tx, key).map_err(err)?.into_iter().filter(|r| !is_new.contains(r)).collect();
             let at = at.min(ids.len());
             ids.splice(at..at, new_rows.iter().copied());
             write_order(&tx, &ids).map_err(err)?;
@@ -1017,7 +1034,11 @@ pub fn add(
         touch(&tx, key, now).map_err(err)?;
     }
     tx.commit().map_err(err)?;
-    let added = entries(conn, id)?.into_iter().filter(|e| new_rows.contains(&e.row_id)).collect();
+    let added = if is_new.is_empty() {
+        Vec::new()
+    } else {
+        entries_where(conn, key, |row| is_new.contains(&row))?
+    };
     Ok(AddResult { added, duplicates })
 }
 
@@ -1025,11 +1046,11 @@ pub fn add(
 pub fn remove(conn: &Connection, id: &str, rows: &[i64], now: i64) -> R<Vec<PlaylistEntry>> {
     let key = live_key(conn, id)?;
     let wanted: HashSet<i64> = rows.iter().copied().collect();
-    let removed: Vec<PlaylistEntry> =
-        entries(conn, id)?.into_iter().filter(|e| wanted.contains(&e.row_id)).collect();
+    let removed = entries_where(conn, key, |row| wanted.contains(&row))?;
     let tx = conn.unchecked_transaction().map_err(err)?;
     for e in &removed {
-        tx.execute(
+        execute_cached(
+            &tx,
             "DELETE FROM local_playlist_tracks WHERE playlist_id = ?1 AND id = ?2",
             params![key, e.row_id],
         )
@@ -1059,19 +1080,21 @@ pub fn insert_entries(
     for e in back {
         let song = clean(e.song);
         let json = serde_json::to_string(&song).map_err(err)?;
-        let taken: bool = tx
-            .query_row("SELECT 1 FROM local_playlist_tracks WHERE id = ?1", [e.row_id], |_| Ok(()))
-            .optional()
-            .map_err(err)?
-            .is_some();
+        let taken: bool =
+            query_cached(&tx, "SELECT 1 FROM local_playlist_tracks WHERE id = ?1", [e.row_id], |_| Ok(()))
+                .optional()
+                .map_err(err)?
+                .is_some();
         if taken {
-            tx.execute(
+            execute_cached(
+                &tx,
                 "INSERT INTO local_playlist_tracks(playlist_id, video_id, song_json, added_at, pos)
                  VALUES(?1, ?2, ?3, ?4, 0)",
                 params![key, song.video_id, json, e.added_at],
             )
         } else {
-            tx.execute(
+            execute_cached(
+                &tx,
                 "INSERT INTO local_playlist_tracks(id, playlist_id, video_id, song_json, added_at, pos)
                  VALUES(?1, ?2, ?3, ?4, ?5, 0)",
                 params![e.row_id, key, song.video_id, json, e.added_at],
@@ -1100,7 +1123,8 @@ pub fn move_rows(
     let tx = conn.unchecked_transaction().map_err(err)?;
     let prev = order(&tx, key).map_err(err)?;
     let moving: HashSet<i64> = rows.iter().copied().collect();
-    if moving.iter().any(|r| !prev.contains(r)) {
+    let have: HashSet<i64> = prev.iter().copied().collect();
+    if !moving.is_subset(&have) {
         return Err("not_found".into());
     }
     if before.is_some_and(|b| moving.contains(&b)) {
