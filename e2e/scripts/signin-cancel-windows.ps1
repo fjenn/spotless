@@ -8,6 +8,8 @@ Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.For
 New-Item -ItemType Directory -Force "$Out\shots" | Out-Null
 $A = [System.Windows.Automation.AutomationElement]
 $Scope = [System.Windows.Automation.TreeScope]
+# What the page offered when a step found nothing to press.
+function Seen($w) { if (-not $w) { return 'no main window' }; ((Buttons $w) | ForEach-Object { $_.Current.Name } | Where-Object { $_ } | Select-Object -Unique) -join ' | ' }
 function Shot($n) { $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height; [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save("$Out\shots\$n.png") }
 function Win($name) { $A::RootElement.FindFirst($Scope::Children, (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $name))) }
 function Buttons($w) { $w.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button))) }
@@ -33,10 +35,10 @@ for ($round = 1; $round -le 3; $round++) {
     PressAny $A::RootElement 'Settings' | Out-Null; Start-Sleep 3
     for ($i = 0; $i -lt 10 -and -not $ok; $i++) { $ok = Press $main 'Sign in'; if (-not $ok) { Start-Sleep 1 } }
   }
-  if (-not $ok) { Shot "signin-no-button-$round"; break }
+  if (-not $ok) { Write-Host "round ${round}: no Sign in button. Buttons: $(Seen $main)"; Write-Host "log: $((Get-Content "$env:APPDATA\app.spotless.desktop\encore.log" -Tail 25) -join "`n")"; Shot "signin-no-button-$round"; break }
   $login = $null
   for ($i = 0; $i -lt 30 -and -not $login; $i++) { Start-Sleep 1; $login = $A::RootElement.FindFirst($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, 'Sign in to YouTube Music · Spotless'))) }
-  if (-not $login) { Shot "signin-no-window-$round"; break }
+  if (-not $login) { Write-Host "round ${round}: no sign-in window. Buttons: $(Seen $main)"; Shot "signin-no-window-$round"; break }
   Start-Sleep 5
   Shot "signin-open-$round"
   $login.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()   # the window's ✕
