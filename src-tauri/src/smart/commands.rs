@@ -44,7 +44,7 @@ pub async fn smart_home(state: St<'_>) -> Result<Vec<Shelf>, String> {
 }
 
 /// stream: magic-d4 — Home's local shelves only (no network): the quick revalidate after a play.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn smart_home_local(state: St<'_>) -> Vec<Shelf> {
     super::home::local_home(&state.db)
 }

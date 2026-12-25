@@ -56,6 +56,7 @@
 		error = null;
 		skip = {};
 		more = [];
+		if (hit) checkSkips(aid, hit); // the refetch below can be slow, or fail offline
 		try {
 			const fresh = await api.getAlbum(aid);
 			if (aid !== id) return;
@@ -240,6 +241,7 @@
 				variant="album"
 				context={ctx}
 				onPlay={playFrom}
+				skipReasons={skip}
 				menuContext={{ albumId: id, artistId: album.artistId }}
 				stickyTop={64}
 				bleed="var(--content-spacing)"

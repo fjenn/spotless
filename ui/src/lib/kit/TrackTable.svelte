@@ -144,7 +144,7 @@
 		let stale = false;
 		const t = setTimeout(() => {
 			api
-				.playbackSkipReasons($state.snapshot(list) as SongItem[])
+				.playbackSkipReasons(list)
 				.then((r) => !stale && (fetchedReasons = r ?? {}))
 				.catch(() => {});
 		}, 50);
@@ -424,7 +424,9 @@
 
 	// ── Windowing ────────────────────────────────────────────────────────────────────────────
 	let body = $state<HTMLDivElement | null>(null);
-	let win = $state({ start: 0, end: 60 });
+	// `measure` sets it from the real viewport before the first paint; rows past that were built
+	// only to be thrown away.
+	let win = $state({ start: 0, end: 16 });
 	const windowed = $derived(!!scroller && order.length > 80);
 
 	function measure() {

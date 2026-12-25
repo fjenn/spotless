@@ -747,6 +747,7 @@
 					variant="playlist"
 					context={ctx}
 					onPlay={playFrom}
+					skipReasons={skip}
 					menuContext={{ playlistId: isLiked ? undefined : id, own, onRemove: onRemoved }}
 					stickyTop={64}
 					bleed="var(--content-spacing)"

@@ -12,21 +12,22 @@
 
 	let { hours }: { hours: number[] } = $props();
 
-	const tag = $derived(tagOf(currentLocale.id));
-	const percent = $derived(new Intl.NumberFormat(tag, { style: 'percent' }));
-	const hourFmt = $derived(new Intl.DateTimeFormat(tag, { hour: 'numeric' }));
+	// Read once, like ListeningChart's and for the same reason.
+	const tag = tagOf(currentLocale.id);
+	const percent = new Intl.NumberFormat(tag, { style: 'percent' });
+	const hourFmt = new Intl.DateTimeFormat(tag, { hour: 'numeric' });
 	const at = (h: number) => hourFmt.format(new Date(2026, 0, 4, h));
 
 	// Four shades of the accent (so the artwork tint moves it too): toward the text colour for
 	// morning, the accent itself for afternoon, then sinking into the page for evening and night. On
 	// a dark theme that reads as light at dawn, darkest at night.
 	const shade = (to: string, pct: number) => `color-mix(in oklch, var(--primary) ${pct}%, ${to})`;
-	const config = $derived({
+	const config = {
 		morning: { label: t('stats.dayparts.morning'), color: shade('var(--foreground)', 55) },
 		afternoon: { label: t('stats.dayparts.afternoon'), color: 'var(--primary)' },
 		evening: { label: t('stats.dayparts.evening'), color: shade('var(--background)', 70) },
 		night: { label: t('stats.dayparts.night'), color: shade('var(--background)', 45) }
-	} satisfies Chart.ChartConfig);
+	} satisfies Chart.ChartConfig;
 	const ICONS = { morning: SunriseIcon, afternoon: Sun03Icon, evening: SunsetIcon, night: Moon02Icon };
 
 	const secs = $derived(dayparts(hours));
