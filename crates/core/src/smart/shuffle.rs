@@ -13,6 +13,7 @@
 //! The queue calls [`shuffle_slice`] where it used to call `slice.shuffle(&mut thread_rng())`.
 
 use std::collections::HashMap;
+use std::hash::Hash;
 
 use innertube::SongItem;
 use rand::seq::SliceRandom;
@@ -79,11 +80,11 @@ pub fn shuffle_with<R: Rng>(items: &mut [SongItem], ctx: &ShuffleCtx, rng: &mut 
         return;
     }
     let idx: Vec<usize> = (0..items.len()).collect();
-    let artists: Vec<String> = items.iter().map(artist_key).collect();
-    let albums: Vec<String> = items.iter().map(album_key).collect();
+    let artists = numbered(items.iter().map(artist_key));
+    let albums = numbered(items.iter().map(album_key));
     let mut best: Option<(f64, Vec<usize>)> = None;
     for _ in 0..CANDIDATES {
-        let mut order = balanced(&idx, &|i| artists[i].clone(), Some(&|i| albums[i].clone()), rng);
+        let mut order = balanced(&idx, &|i| artists[i], Some(&|i| albums[i]), rng);
         fix_adjacent(&mut order, &|i| &artists[i]);
         let s = penalty(&order, &artists, items, ctx);
         if best.as_ref().map_or(true, |(b, _)| s < *b) {
@@ -91,9 +92,9 @@ pub fn shuffle_with<R: Rng>(items: &mut [SongItem], ctx: &ShuffleCtx, rng: &mut 
         }
     }
     let order = best.map(|(_, o)| o).unwrap_or(idx);
-    let old: Vec<SongItem> = items.to_vec();
+    let mut old: Vec<SongItem> = items.iter_mut().map(std::mem::take).collect();
     for (slot, i) in items.iter_mut().zip(order) {
-        *slot = old[i].clone();
+        *slot = std::mem::take(&mut old[i]);
     }
 }
 
@@ -108,28 +109,38 @@ fn album_key(s: &SongItem) -> String {
     s.album_id.clone().or_else(|| s.album.as_deref().map(identity::norm)).unwrap_or_default()
 }
 
+/// Each key as a number, equal keys the same one: every candidate order compares them many times.
+fn numbered(keys: impl Iterator<Item = String>) -> Vec<usize> {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    keys.map(|k| {
+        let next = seen.len();
+        *seen.entry(k).or_insert(next)
+    })
+    .collect()
+}
+
 /// LMS `balancedShuffle`: spread each `group` evenly over the list with a random offset and a
 /// little jitter. Inside a group, the members are themselves spread by `sub` (albums), so an
 /// artist's songs also alternate between their albums.
-fn balanced<R: Rng>(
+fn balanced<K: Hash + Eq, R: Rng>(
     idx: &[usize],
-    group: &dyn Fn(usize) -> String,
-    sub: Option<&dyn Fn(usize) -> String>,
+    group: &dyn Fn(usize) -> K,
+    sub: Option<&dyn Fn(usize) -> K>,
     rng: &mut R,
 ) -> Vec<usize> {
     let n = idx.len();
-    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
-    let mut keys: Vec<String> = Vec::new();
+    // In order of first appearance, so a seed always gives the same shuffle.
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut at: HashMap<K, usize> = HashMap::new();
     for &i in idx {
-        let k = group(i);
-        if !groups.contains_key(&k) {
-            keys.push(k.clone());
+        let g = *at.entry(group(i)).or_insert(groups.len());
+        if g == groups.len() {
+            groups.push(Vec::new());
         }
-        groups.entry(k).or_default().push(i);
+        groups[g].push(i);
     }
     let mut placed: Vec<(f64, usize)> = Vec::with_capacity(n);
-    for k in keys {
-        let mut members = groups.remove(&k).unwrap_or_default();
+    for mut members in groups {
         members.shuffle(rng);
         let members = match sub {
             Some(sub) if members.len() > 2 => balanced(&members, sub, None, rng),
@@ -150,7 +161,7 @@ fn balanced<R: Rng>(
 
 /// Break up same-artist neighbours where a swap with a later slot can do it without making a new
 /// pair. Leaves them when nothing fits (one artist with most of the list).
-fn fix_adjacent<'a>(order: &mut [usize], artist: &dyn Fn(usize) -> &'a String) {
+fn fix_adjacent<'a, K: PartialEq + Clone + 'a>(order: &mut [usize], artist: &dyn Fn(usize) -> &'a K) {
     let n = order.len();
     for i in 1..n {
         if artist(order[i]) != artist(order[i - 1]) {
@@ -178,7 +189,7 @@ fn fix_adjacent<'a>(order: &mut [usize], artist: &dyn Fn(usize) -> &'a String) {
 
 /// Lower is better: recently played songs near the top (weighted by how near), and same-artist
 /// neighbours anywhere.
-fn penalty(order: &[usize], artists: &[String], items: &[SongItem], ctx: &ShuffleCtx) -> f64 {
+fn penalty(order: &[usize], artists: &[usize], items: &[SongItem], ctx: &ShuffleCtx) -> f64 {
     let n = order.len();
     let window = ((n as f64 * 0.2).ceil() as usize).max(3).min(n);
     let mut p = 0.0;
