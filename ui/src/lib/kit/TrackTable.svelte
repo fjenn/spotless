@@ -144,7 +144,7 @@
 		let stale = false;
 		const t = setTimeout(() => {
 			api
-				.playbackSkipReasons($state.snapshot(list) as SongItem[])
+				.playbackSkipReasons(list)
 				.then((r) => !stale && (fetchedReasons = r ?? {}))
 				.catch(() => {});
 		}, 50);

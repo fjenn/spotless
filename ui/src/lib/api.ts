@@ -1909,8 +1909,19 @@ export interface QueueState {
 	/** videoId → why playback steps over that row. */
 	skipReasons?: Record<string, SkipReason>;
 }
+/** Sends only what the answer depends on (`explicit::reasons`): the pages ask about whole
+ *  playlists, and the full rows of a 5000-song one are 2.7 MB of JSON. */
 export const playbackSkipReasons = (items: SongItem[]) =>
-	invoke<Record<string, SkipReason>>('playback_skip_reasons', { items });
+	invoke<Record<string, SkipReason>>('playback_skip_reasons', {
+		items: items.map((s) => ({
+			video_id: s.video_id,
+			title: '',
+			artists: '',
+			explicit: !!s.explicit,
+			unavailable: !!s.unavailable,
+			is_episode: !!s.is_episode
+		}))
+	});
 
 export interface PlaybackHealth {
 	status: 'ok' | 'failed' | 'offline';
