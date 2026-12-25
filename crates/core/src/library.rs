@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use crate::host::HostExt;
 
-use crate::db::{now_secs, Db};
+use crate::db::{execute_cached, now_secs, query_cached, Db};
 use crate::state::{AppState, LOCAL_PLAYLIST_PREFIX};
 
 /// Liked Songs' id everywhere in the UI. The same id YouTube gives Liked Music, so every surface
@@ -355,14 +355,15 @@ pub struct LikedEntry {
 }
 
 fn insert_like(conn: &Connection, song: &SongItem, added_at: i64) -> rusqlite::Result<bool> {
-    let exists: bool = conn
-        .query_row("SELECT 1 FROM liked_songs WHERE video_id = ?1", [&song.video_id], |_| Ok(()))
-        .optional()?
-        .is_some();
+    let exists: bool =
+        query_cached(conn, "SELECT 1 FROM liked_songs WHERE video_id = ?1", [&song.video_id], |_| Ok(()))
+            .optional()?
+            .is_some();
     let json = serde_json::to_string(song).unwrap_or_else(|_| "{}".into());
     let runs = serde_json::to_string(&song.artist_runs).unwrap_or_else(|_| "[]".into());
     // A re-like refreshes the snapshot but keeps the date it was first liked: idempotent.
-    conn.execute(
+    execute_cached(
+        conn,
         "INSERT INTO liked_songs(video_id, title, artists, artists_json, album, album_id,
              duration_secs, thumbnail, explicit, song_json, added_at)
          VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
@@ -409,7 +410,7 @@ pub fn restore_likes(conn: &Connection, entries: Vec<LikedEntry>) -> rusqlite::R
     let tx = conn.unchecked_transaction()?;
     for e in entries {
         // Overwrite the date too: this is an undo, the original date is the truth.
-        tx.execute("DELETE FROM liked_songs WHERE video_id = ?1", [&e.song.video_id])?;
+        execute_cached(&tx, "DELETE FROM liked_songs WHERE video_id = ?1", [&e.song.video_id])?;
         insert_like(&tx, &clean(e.song), e.added_at)?;
     }
     tx.commit()
@@ -420,15 +421,15 @@ pub fn unlike(conn: &Connection, video_ids: &[String]) -> rusqlite::Result<Vec<L
     let tx = conn.unchecked_transaction()?;
     let mut removed = Vec::new();
     for id in video_ids {
-        let row: Option<(String, i64)> = tx
-            .query_row(
-                "SELECT song_json, added_at FROM liked_songs WHERE video_id = ?1",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
+        let row: Option<(String, i64)> = query_cached(
+            &tx,
+            "SELECT song_json, added_at FROM liked_songs WHERE video_id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
         if let Some((json, added_at)) = row {
-            tx.execute("DELETE FROM liked_songs WHERE video_id = ?1", [id])?;
+            execute_cached(&tx, "DELETE FROM liked_songs WHERE video_id = ?1", [id])?;
             if let Ok(song) = serde_json::from_str::<SongItem>(&json) {
                 removed.push(LikedEntry {
                     song: SongItem { added_at: Some(added_at), ..song },
@@ -1585,7 +1586,8 @@ pub fn note_played(
 ) -> R<()> {
     let kind = kind.map(str::to_owned).or_else(|| card.and_then(|c| str_field(c, "kind")));
     let kind = kind.unwrap_or_else(|| kind_of(item_id).into());
-    conn.execute(
+    execute_cached(
+        conn,
         "INSERT INTO lib_played(item_id, kind, card_json, played_at) VALUES(?1, ?2, ?3, ?4)
          ON CONFLICT(item_id) DO UPDATE SET kind = excluded.kind,
              card_json = COALESCE(excluded.card_json, card_json),

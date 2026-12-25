@@ -291,7 +291,8 @@ pub fn on_listen(
 pub fn log_listen(db: &Db, item: &SongItem, ctx: &PlayContext, now: i64) {
     let json = serde_json::to_string(ctx).unwrap_or_default();
     db.with_conn(|c| {
-        let _ = c.execute(
+        let _ = crate::db::execute_cached(
+            c,
             "INSERT INTO polish_listen_contexts(video_id, context_key, json, at)
              VALUES(?1, ?2, ?3, ?4)",
             params![item.video_id, ctx.key(), json, now],

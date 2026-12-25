@@ -32,7 +32,8 @@ pub fn known(db: &Db) -> HashMap<String, bool> {
 
 fn put(db: &Db, video_id: &str, explicit: Option<bool>, source: &str) {
     db.with_conn(|c| {
-        let _ = c.execute(
+        let _ = crate::db::execute_cached(
+            c,
             "INSERT INTO smart_explicit(video_id, explicit, source, at) VALUES(?1, ?2, ?3, ?4)
              ON CONFLICT(video_id) DO UPDATE SET explicit = excluded.explicit,
                  source = excluded.source, at = excluded.at

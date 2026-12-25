@@ -163,6 +163,9 @@ impl Db {
         // is a query rather than a `pragma_update`.
         let _ = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get::<_, String>(0));
         let _ = conn.pragma_update(None, "synchronous", "NORMAL");
+        // Compiling a write costs far more than running it: `sync`'s triggers are compiled into
+        // every statement that touches a synced table. The default keeps 16.
+        conn.set_prepared_statement_cache_capacity(64);
         conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS settings (
@@ -508,7 +511,7 @@ impl Db {
     pub fn get_setting(&self, key: &str) -> Option<String> {
         let conn = self.0.lock().unwrap();
         let v: Option<String> =
-            conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).ok();
+            query_cached(&conn, "SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).ok();
         // stream: import2: the cookie may live in the Keychain (secrets.rs).
         if key == crate::secrets::SESSION {
             return v.and_then(|v| crate::secrets::unseal(crate::secrets::SESSION, v));
@@ -533,7 +536,8 @@ impl Db {
             value
         };
         let conn = self.0.lock().unwrap();
-        let _ = conn.execute(
+        let _ = execute_cached(
+            &conn,
             "INSERT INTO settings(key, value) VALUES(?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             [key, value],
@@ -975,12 +979,14 @@ impl Db {
         secs: i64,
     ) -> Option<i64> {
         let conn = self.0.lock().unwrap();
-        let _ = conn.execute(
+        let _ = execute_cached(
+            &conn,
             "INSERT INTO listen_songs(video_id, song_json) VALUES(?1, ?2)
              ON CONFLICT(video_id) DO UPDATE SET song_json = excluded.song_json",
             [video_id, song_json],
         );
-        conn.execute(
+        execute_cached(
+            &conn,
             "INSERT INTO listens(video_id, played_at, secs) VALUES(?1, ?2, ?3)",
             rusqlite::params![video_id, now, secs],
         )
@@ -990,7 +996,7 @@ impl Db {
 
     pub fn set_listen_secs(&self, id: i64, secs: i64) {
         let conn = self.0.lock().unwrap();
-        let _ = conn.execute("UPDATE listens SET secs = ?2 WHERE id = ?1", [id, secs]);
+        let _ = execute_cached(&conn, "UPDATE listens SET secs = ?2 WHERE id = ?1", [id, secs]);
     }
 
     /// [`Db::record_listen`] for a podcast episode: into `episode_listens`, never `listens`, so
@@ -1587,6 +1593,25 @@ fn songs(conn: &Connection, since: i64, now: i64) -> Vec<(String, i64, i64, i64)
         [since, now],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )
+}
+
+/// `conn.execute` with the statement kept compiled, for writes that run often or in bulk.
+pub(crate) fn execute_cached(
+    conn: &Connection,
+    sql: &str,
+    args: impl rusqlite::Params,
+) -> rusqlite::Result<usize> {
+    conn.prepare_cached(sql)?.execute(args)
+}
+
+/// `conn.query_row` with the statement kept compiled.
+pub(crate) fn query_cached<T>(
+    conn: &Connection,
+    sql: &str,
+    args: impl rusqlite::Params,
+    map: impl FnOnce(&rusqlite::Row) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    conn.prepare_cached(sql)?.query_row(args, map)
 }
 
 /// Every row of a query, mapped; empty when it fails. The stats read best-effort, like the rest.

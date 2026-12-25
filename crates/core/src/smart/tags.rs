@@ -647,7 +647,7 @@ pub fn migrate(db: &Db) {
 
 fn get<T: serde::de::DeserializeOwned>(db: &Db, key: &str) -> Option<Option<T>> {
     let row: Option<(String, i64)> = db.with_conn(|c| {
-        c.query_row("SELECT json, at FROM smart_tags WHERE key = ?1", [key], |r| {
+        crate::db::query_cached(c, "SELECT json, at FROM smart_tags WHERE key = ?1", [key], |r| {
             Ok((r.get(0)?, r.get(1)?))
         })
         .ok()
