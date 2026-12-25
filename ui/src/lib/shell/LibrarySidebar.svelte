@@ -38,6 +38,7 @@
 	} from './library.svelte';
 	import { hasDownloads, isRowDownloaded, presentFilters, visibleRows, type LibRow } from './libraryItems.svelte';
 	import LibraryCover from './LibraryCover.svelte';
+	import { rowWindow } from '$lib/rows';
 	import BooksIcon from 'phosphor-svelte/lib/BooksIcon';
 	import SidebarSimpleIcon from 'phosphor-svelte/lib/SidebarSimpleIcon';
 	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
@@ -163,6 +164,22 @@
 
 	// ── rows ──
 	const playingId = $derived(playback.now ? (playback.queue.sourceId ?? null) : null);
+	// Every row is in the DOM (arrow keys, Home/End and drops work on them), but only the ones near
+	// the viewport have anything in them: a library of a few hundred items was more than half of the
+	// app's whole DOM. Grid views build everything, their row height depends on the width.
+	const ROW = $derived(view === 'compact' && !collapsed ? 32 : 64);
+	const SHORT = 40;
+	let scrollTop = $state(0);
+	let viewPx = $state(0);
+	const near = $derived(rowWindow(scrollTop, viewPx, list.length, ROW));
+	const first = $derived(near.start);
+	const last = $derived(near.end);
+	const filled = (i: number) => list.length <= SHORT || (i >= first && i < last);
+	const watchScroll = (el: HTMLElement) => {
+		const on = () => (scrollTop = el.scrollTop);
+		el.addEventListener('scroll', on, { passive: true });
+		return () => el.removeEventListener('scroll', on);
+	};
 	const isActive = (r: LibRow) =>
 		!!r.href &&
 		decodeURIComponent(page.url.pathname + (r.href.includes('?') ? page.url.search : '')) ===
@@ -547,6 +564,8 @@
 	<!-- 4. Items -->
 	<div
 		class="scroll-area relative min-h-0 flex-1 overflow-y-auto {collapsed ? 'px-2 pt-1' : 'px-2 pt-2'} pb-2"
+		bind:contentRect={() => undefined, (r?: DOMRectReadOnly) => r && (viewPx = r.height)}
+		{@attach watchScroll}
 		role={list.length ? 'grid' : undefined}
 		aria-label={list.length ? 'Your Library' : undefined}
 		{@attach roving({ items: '[data-lib-row]', orientation: !collapsed && (view === 'grid' || view === 'compact-grid') ? 'grid' : 'vertical' })}
@@ -570,7 +589,7 @@
 				<div class="mt-2 text-sm text-text-subdued">Try searching again using a different spelling or keyword.</div>
 			</div>
 		{:else if collapsed}
-			{#each list as r (r.id)}
+			{#each list as r, i (r.id)}
 				<Tooltip text={r.title} side="right">
 					{#snippet trigger(props)}
 						<div
@@ -588,7 +607,7 @@
 							ondragleave={() => (dropOn = null)}
 							ondrop={(e) => drop(e, r)}
 						>
-							<div role="gridcell" class="contents"><LibraryCover row={r} size={48} /></div>
+							<div role="gridcell" class="contents">{#if filled(i)}<LibraryCover row={r} size={48} />{:else}<div class="size-12"></div>{/if}</div>
 						</div>
 					{/snippet}
 				</Tooltip>
@@ -643,10 +662,11 @@
 					<span role="columnheader" class="w-40 shrink-0">Played</span>
 				</div>
 			{/if}
-			{#each list as r (r.id)}
+			{#each list as r, i (r.id)}
 				<div
 					role="row"
 					tabindex="-1"
+					aria-label={filled(i) ? undefined : r.title}
 					aria-selected={isActive(r)}
 					data-lib-row
 					draggable={r.kind !== 'liked' && r.kind !== 'episodes' && r.kind !== 'local'}
@@ -660,6 +680,7 @@
 					ondrop={(e) => drop(e, r)}
 				>
 					<div role="gridcell" class="contents">
+					{#if filled(i)}
 					{#if view === 'compact'}
 						{#if r.pinned}<Icon icon={PushPinIcon} size={12} fill class="text-accent" />{/if}{#if isRowDownloaded(r)}<Icon icon={ArrowCircleDownIcon} size={12} fill class="shrink-0 text-accent" />{/if}
 						<span class="min-w-0 flex-1 truncate">
@@ -696,6 +717,7 @@
 						<span class="w-40 shrink-0 truncate text-sm text-text-subdued">{fmtAgo(r.playedAt)}</span>
 					{/if}
 					{@render nowPlayingGlyph(r)}
+					{/if}
 					</div>
 				</div>
 			{/each}
