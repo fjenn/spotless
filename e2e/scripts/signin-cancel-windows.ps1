@@ -19,19 +19,29 @@ function LogShot($n) {
   $small.Save($m, [System.Drawing.Imaging.ImageFormat]::Jpeg)
   Write-Host "SHOT $n $([Convert]::ToBase64String($m.ToArray()))"
 }
+Add-Type -Namespace Native -Name User32 -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
+[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);
+[DllImport("user32.dll")] public static extern bool SetWindowPos(System.IntPtr h, System.IntPtr after, int x, int y, int w, int ht, uint flags);
+'@
+# The app's window and every process of its web view, by role.
+function Webviews($n) {
+  $h = [IntPtr](Win 'Spotless').Current.NativeWindowHandle
+  Write-Host "$n window: visible=$([Native.User32]::IsWindowVisible($h)) minimized=$([Native.User32]::IsIconic($h)) rect=$((Win 'Spotless').Current.BoundingRectangle)"
+  $all = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'")
+  Write-Host "$n webview2 processes: $($all.Count): $(($all | ForEach-Object { $t = if ($_.CommandLine -match '--type=([\w-]+)') { $Matches[1] } else { 'browser' }; "$($_.ProcessId)<$($_.ParentProcessId)=$t@$($_.CreationDate.ToString('HH:mm:ss'))" }) -join ' ')"
+}
 # No button found: is the page gone, or only what UI Automation sees of it?
 function Diagnose($p) {
-  LogShot 'stuck'
-  Get-Process msedgewebview2 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "webview2 $($_.Id) cpu=$([Math]::Round($_.CPU,1)) mem=$([int]($_.WorkingSet64/1MB)) responding=$($_.Responding)" }
-  $w = $A::FromHandle((Get-Process -Id $p.Id).MainWindowHandle)
-  $all = $w.FindAll($Scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-  Write-Host "fresh lookup: $($all.Count) elements, $((Buttons $w).Count) buttons, classes: $((($all | ForEach-Object { $_.Current.ClassName }) | Group-Object | Sort-Object Count -Descending | Select-Object -First 8 | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' ')"
-  try { $w.SetFocus() } catch { Write-Host "focus: $_" }
-  Start-Sleep 1; [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 2
-  LogShot 'after-escape'
-  [System.Windows.Forms.SendKeys]::SendWait('^,'); Start-Sleep 4
-  LogShot 'after-settings-key'
-  for ($i = 0; $i -lt 4; $i++) { Write-Host "after $($i*5) s: $((Buttons (Win 'Spotless')).Count) buttons"; Start-Sleep 5 }
+  Webviews 'stuck'
+  $h = [IntPtr](Win 'Spotless').Current.NativeWindowHandle
+  [Native.User32]::ShowWindow($h, 9) | Out-Null   # restore, then on top of the runner's console
+  [Native.User32]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x43) | Out-Null
+  Start-Sleep 3; LogShot 'on-top'
+  for ($i = 0; $i -lt 3; $i++) { Write-Host "on top after $($i*5) s: $((Buttons (Win 'Spotless')).Count) buttons"; Start-Sleep 5 }
+  Webviews 'on-top'
+  Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-5) } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'Error|Edge|Hang' } | Select-Object -First 4 | ForEach-Object { Write-Host "event: $($_.TimeCreated) $($_.ProviderName) $(($_.Message -replace '\s+', ' ').Substring(0, [Math]::Min(300, $_.Message.Length / 2)))" }
 }
 function Win($name) { $A::RootElement.FindFirst($Scope::Children, (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $name))) }
 function Buttons($w) { $w.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button))) }
@@ -63,6 +73,7 @@ for ($round = 1; $round -le 3; $round++) {
   if (-not $login) { Write-Host "round ${round}: no sign-in window. Buttons: $(Seen $main)"; Shot "signin-no-window-$round"; break }
   Start-Sleep 5
   Shot "signin-open-$round"
+  Webviews "round $round, sign-in open"
   $login.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()   # the window's ✕
   Start-Sleep 6
   # The sheet behind it may still be up: its Close/Cancel.
@@ -71,6 +82,7 @@ for ($round = 1; $round -le 3; $round++) {
   Press (Win 'Spotless') 'Cancel' | Out-Null
   Start-Sleep 3
   Shot "signin-closed-$round"
+  if (-not $p.HasExited) { Webviews "round $round, sign-in closed" }
   $state = if ($p.HasExited) { "EXITED code $($p.ExitCode)" } elseif (-not (Win 'Spotless')) { 'running, main window not on screen' } else { 'running, window shown' }
   Write-Host "round ${round} after closing the sign-in window: $state"
   Copy-Item "$env:APPDATA\app.spotless.desktop\encore.log" "$Out\signin-encore-$round.log" -ErrorAction SilentlyContinue
