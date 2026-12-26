@@ -32,6 +32,21 @@ function Webviews($n) {
   $all = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'")
   Write-Host "$n webview2 processes: $($all.Count): $(($all | ForEach-Object { $t = if ($_.CommandLine -match '--type=([\w-]+)') { $Matches[1] } else { 'browser' }; "$($_.ProcessId)<$($_.ParentProcessId)=$t@$($_.CreationDate.ToString('HH:mm:ss'))" }) -join ' ')"
 }
+# When, and with what code, the web view's browser process ends. Holding its handle keeps the code.
+$script:Browser = $null
+function WatchBrowser {
+  $c = Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -notmatch '--type=' } | Select-Object -First 1
+  if ($c) { $script:Browser = Get-Process -Id $c.ProcessId; $null = $script:Browser.Handle; Write-Host "browser $($c.ProcessId): $($c.CommandLine)" }
+}
+function BrowserEnd($n) {
+  $b = $script:Browser; if (-not $b) { return }
+  if ($b.HasExited) { Write-Host "$n browser ENDED at $($b.ExitTime.ToString('HH:mm:ss.fff')) code 0x$('{0:X}' -f $b.ExitCode)" } else { Write-Host "$n browser running at $((Get-Date).ToString('HH:mm:ss.fff'))" }
+}
+function Why {
+  Get-ChildItem "$env:LOCALAPPDATA\app.spotless.desktop\EBWebView\Crashpad" -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "crashpad: $($_.Name) $($_.Length) $($_.LastWriteTime.ToString('HH:mm:ss'))" }
+  foreach ($l in 'Application', 'System') { Get-WinEvent -FilterHashtable @{ LogName = $l; StartTime = (Get-Date).AddMinutes(-3) } -ErrorAction SilentlyContinue | Select-Object -First 25 | ForEach-Object { $t = "$($_.Message)" -replace '\s+', ' '; Write-Host "event $l $($_.TimeCreated.ToString('HH:mm:ss')) $($_.ProviderName) $($_.Id) $($t.Substring(0, [Math]::Min(200, $t.Length)))" } }
+  Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -gt (Get-Date).AddMinutes(-3) } | ForEach-Object { Write-Host "started $($_.CreationDate.ToString('HH:mm:ss')) $($_.Name)" }
+}
 # No button found: is the page gone, or only what UI Automation sees of it?
 function Diagnose($p) {
   Webviews 'stuck'
@@ -74,6 +89,12 @@ for ($round = 1; $round -le 3; $round++) {
   Start-Sleep 5
   Shot "signin-open-$round"
   Webviews "round $round, sign-in open"
+  if ($round -eq 1) { WatchBrowser }
+  if ($env:TAG -match 'noclose') {   # control: the same wait without closing anything
+    for ($i = 0; $i -lt 30; $i++) { Start-Sleep 1; if ($script:Browser.HasExited) { break } }
+    BrowserEnd 'control, sign-in never closed:'; Why; $rounds = 3; break
+  }
+  Write-Host "closing at $((Get-Date).ToString('HH:mm:ss.fff'))"
   $login.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()   # the window's ✕
   Start-Sleep 6
   # The sheet behind it may still be up: its Close/Cancel.
@@ -82,7 +103,7 @@ for ($round = 1; $round -le 3; $round++) {
   Press (Win 'Spotless') 'Cancel' | Out-Null
   Start-Sleep 3
   Shot "signin-closed-$round"
-  if (-not $p.HasExited) { Webviews "round $round, sign-in closed" }
+  if (-not $p.HasExited) { Webviews "round $round, sign-in closed"; BrowserEnd "round $round"; if ($script:Browser.HasExited) { Why } }
   $state = if ($p.HasExited) { "EXITED code $($p.ExitCode)" } elseif (-not (Win 'Spotless')) { 'running, main window not on screen' } else { 'running, window shown' }
   Write-Host "round ${round} after closing the sign-in window: $state"
   Copy-Item "$env:APPDATA\app.spotless.desktop\encore.log" "$Out\signin-encore-$round.log" -ErrorAction SilentlyContinue
