@@ -25,6 +25,8 @@
 	} from '$lib/kit';
 	import { playItem } from '$lib/browse';
 	import { getCached, putCached } from '$lib/pagecache';
+	import { downloads } from '$lib/downloads.svelte';
+	import { liveReasons } from '$lib/skips';
 	import { thumb } from '$lib/thumb';
 	import FindInList from '$lib/collections/FindInList.svelte';
 	import ViewSort from '$lib/collections/ViewSort.svelte';
@@ -117,8 +119,9 @@
 	const kind = $derived(albumKind(album?.subtitle));
 	const rows = $derived.by(() => {
 		const items = album?.items ?? [];
-		if (!Object.keys(skip).length) return items;
-		return items.map((s) => (skip[s.video_id] && !s.unavailable ? { ...s, unavailable: true } : s));
+		const why = liveReasons(skip, downloads.network.offline);
+		if (!Object.keys(why).length) return items;
+		return items.map((s) => (why[s.video_id] && !s.unavailable ? { ...s, unavailable: true } : s));
 	});
 	const shown = $derived(query.trim() ? rows.filter((s) => matchSong(s, query)) : rows);
 	const runs = $derived(displayRuns(album?.artistRuns, album?.artist, album?.artistId));

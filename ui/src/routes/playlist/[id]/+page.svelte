@@ -29,6 +29,8 @@
 		type TrackSort
 	} from '$lib/kit';
 	import { lib } from '$lib/library.svelte';
+	import { downloads } from '$lib/downloads.svelte';
+	import { liveReasons } from '$lib/skips';
 	import { isTracksDrag, readTrackDrop } from '$lib/dnd'; // lane magic-d2
 	import { resolveTrackDrop } from '$lib/dndTracks';
 	import { toastUndo } from '$lib/kit/toast';
@@ -113,8 +115,9 @@
 		let items = pl?.items ?? [];
 		// An unlike from a row's heart drops the row at once; the refetch below catches up.
 		if (isLiked && lib.ready) items = items.filter((s) => lib.liked.has(s.video_id));
-		if (!Object.keys(skip).length) return items;
-		return items.map((s) => (skip[s.video_id] && !s.unavailable ? { ...s, unavailable: true } : s));
+		const why = liveReasons(skip, downloads.network.offline);
+		if (!Object.keys(why).length) return items;
+		return items.map((s) => (why[s.video_id] && !s.unavailable ? { ...s, unavailable: true } : s));
 	});
 	// lane magic-d3: a Liked Songs chip narrows the list first (and what Play plays).
 	let chipLabel = $state<string | null>(null);

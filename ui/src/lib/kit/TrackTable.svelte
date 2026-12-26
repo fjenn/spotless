@@ -35,6 +35,7 @@
 	import { onMount, type Snippet } from 'svelte';
 	import { prefs } from '$lib/player.svelte';
 	import { downloads, isDownloaded } from '$lib/downloads.svelte'; // stream: downloads
+	import { liveReasons } from '$lib/skips';
 	import { SvelteSet } from 'svelte/reactivity';
 	import type { BrowseItem, SkipReason, SongItem } from '$lib/api';
 	import * as api from '$lib/api';
@@ -131,7 +132,7 @@
 	const baseReasons = $derived(skipReasons ?? fetchedReasons);
 	// stream: downloads — offline, everything that isn't downloaded (or a local file) is greyed.
 	const reasons = $derived.by(() => {
-		if (!downloads.network.offline) return baseReasons;
+		if (!downloads.network.offline) return liveReasons(baseReasons, false);
 		const out: Record<string, SkipReason> = { ...baseReasons };
 		for (const t of tracks)
 			if (!out[t.video_id] && !isDownloaded(t.video_id) && !api.isLocalId(t.video_id)) out[t.video_id] = 'offline';
