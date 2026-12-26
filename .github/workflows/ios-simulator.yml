@@ -115,7 +115,12 @@ jobs:
           sips -Z 700 -s format jpeg "$RUNNER_TEMP/shots/playing.png" --out /tmp/s.jpg >/dev/null
           echo "SHOT playing $(base64 -i /tmp/s.jpg | tr -d '\n')"
           xcrun simctl launch "$SIM" com.apple.Preferences >/dev/null; sleep 20
-          grep -aE "POS |VIDEO_STATE" "$LOG" | tail -30
+          grep -aE "POS |VIDEO_STATE" "$LOG" | cut -c1-120 | awk 'NR % 4 == 1'
+          echo "::group::the app's log"
+          DATA="$(xcrun simctl get_app_container "$SIM" app.spotlessmusic.ios data)"
+          find "$DATA" -name '*.log' -exec tail -60 {} + | cut -c1-300
+          grep -av "POS " "$LOG" | cut -c1-300 | tail -40
+          echo "::endgroup::"
           grep -aE "POS .*paused=0 app=foreground" "$LOG" | grep -vq "pos=0.00" || { echo "::error::no sound in the foreground"; exit 1; }
           grep -aE "POS .*paused=0 app=background" "$LOG" >/dev/null || { echo "::error::no sound in the background"; exit 1; }
 
