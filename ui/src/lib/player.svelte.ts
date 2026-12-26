@@ -29,18 +29,9 @@ import { nextSignIn, type SignInEvent, type SignInPhase } from './signin';
 // ── lane magic-d1 ── error toasts in the app's language (read when a toast shows).
 setErrorWords(() => ({ unreachable: t('errors.unreachable') }));
 
-/** Raw: replace it, never write into it. A deep proxy put signals on every song it was read
- *  through, and the queue of a big playlist is thousands of them, walked again on every track. */
-let queue = $state.raw<QueueState>({ items: [], currentIndex: 0 });
-
 export const playback = $state({
 	now: null as NowPlaying | null,
-	get queue() {
-		return queue;
-	},
-	set queue(q) {
-		queue = q;
-	},
+	queue: { items: [], currentIndex: 0 } as QueueState,
 	paused: false,
 	position: 0,
 	/** `performance.now()` when `position` last arrived. Ticks land at ~4 Hz, so `position` on its
@@ -88,7 +79,7 @@ export const prefs = $state({
  *  comes on, so the queue shows what will actually play. */
 export function setAutoplay(on: boolean): void {
 	prefs.autoplay = on;
-	playback.queue = { ...playback.queue, autoplay: on };
+	playback.queue.autoplay = on;
 	api.setSetting('autoplay', on ? 'true' : 'false').catch((e) => toast.error(String(e)));
 }
 
@@ -1693,7 +1684,7 @@ export function initApp(mini = false): () => void {
 		// the playing row back in: `start_current` backfills its duration and artists after the
 		// stream resolves, and that repair rides on this event rather than a whole new queue.
 		api.onQueueIndex((q) => {
-			const items = [...playback.queue.items];
+			const items = playback.queue.items;
 			if (q.current && items[q.currentIndex]) items[q.currentIndex] = q.current;
 			playback.queue = {
 				...playback.queue,
