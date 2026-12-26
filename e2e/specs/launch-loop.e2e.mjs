@@ -1,7 +1,7 @@
 // Launches the app again and again as a first-run user (its data wiped) and uses the search box,
 // to count how often the page crashes or hangs. Linux only. LAUNCHES sets the number of rounds.
 import assert from 'node:assert/strict';
-import { execSync } from 'node:child_process';
+import { execSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,12 +12,29 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const wipe = () => {
 	for (const d of ['.local/share', '.config', '.cache']) fs.rmSync(path.join(os.homedir(), d, ID), { recursive: true, force: true });
 };
-const crashes = () => {
+const sh = (c, timeout = 60_000) => {
 	try {
-		return execSync('sudo dmesg | grep -iE "segfault|trap |oom|killed process|WebKit" | tail -5; ps -eo pid,stat,pcpu,rss,etimes,comm | grep -iE "spotless|WebKit"', { encoding: 'utf8' });
+		return execSync(c, { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'ignore'], shell: '/bin/bash' });
 	} catch (e) {
-		return String(e.stdout ?? e);
+		return String(e.stdout ?? '');
 	}
+};
+/** Stacks of every web process and of the app's main thread, while they are stuck. */
+const stacks = () =>
+	sh(`for p in $(pgrep WebKitWebProces) $(pgrep -x spotless); do echo "--- $p $(ps -o etimes=,pcpu=,stat=,comm= -p $p)"; sudo timeout 25 gdb -p $p -batch -ex "thread apply all bt 22" 2>/dev/null | grep -aE "^#|^Thread" | cut -c1-170 | head -90; done`, 90_000);
+const crashes = () =>
+	[
+		'samples (pid age cpu rss):', sh('tail -45 /tmp/samples.txt'),
+		'kernel:', sh('sudo dmesg | grep -iE "segfault|trap |oom|killed process|WebKit" | tail -5'),
+		'cores:', sh('for c in $(ls -t /tmp/cores/* 2>/dev/null | head -2); do echo "$c"; sudo timeout 60 gdb -batch -ex "bt 40" -c "$c" $(sudo file "$c" | grep -oP "execfn: .\\K[^\x27]+") 2>/dev/null | grep -aE "^#|signal" | cut -c1-200; done', 150_000),
+		'app log:', sh(`find ~/.local/share/${ID} ~/.config/${ID} ~/.cache/${ID} -name "*.log" -exec tail -40 {} + | cut -c1-220`)
+	].join('\n');
+/** After a crash the driver never answers again: start over with a new one. */
+const freshDriver = async () => {
+	sh('pkill -9 -x tauri-driver; pkill -9 WebKitWebDriver; pkill -9 -x spotless; pkill -9 Spotless.AppIma; pkill -9 WebKitWebProces; pkill -9 WebKitNetworkPr; rm -f /tmp/cores/*');
+	await sleep(2000);
+	spawn(path.join(os.homedir(), '.cargo/bin/tauri-driver'), [], { stdio: 'ignore', detached: true }).unref();
+	await sleep(3000);
 };
 
 async function toMain() {
@@ -34,15 +51,28 @@ async function toMain() {
 }
 
 describe('Launch loop', () => {
+	let broken = false;
+	before(() => {
+		sh('sudo apt-get install -y -qq gdb file; mkdir -p /tmp/cores; chmod 777 /tmp/cores; sudo sysctl -w kernel.core_pattern=/tmp/cores/%e.%p kernel.yama.ptrace_scope=0', 180_000);
+		sh('for p in $(pgrep tauri-driver) $(pgrep WebKitWebDriver) $(pgrep -x spotless) $(pgrep WebKitWebProces); do sudo prlimit --core=unlimited:unlimited --pid $p; done');
+		spawn('bash', ['-c', 'while sleep 1; do echo "$(date +%T) $(ps -eo pid=,etimes=,pcpu=,rss=,comm= | grep -E "WebKitWebP|spotless" | tr -s " " | tr "\n" "|")"; done > /tmp/samples.txt'], { stdio: 'ignore', detached: true }).unref();
+	});
 	for (let i = 1; i <= ROUNDS; i++) {
 		it(`launch ${i}`, async () => {
 			let step = 'start';
 			const t0 = Date.now();
+			let hung;
+			const slow = () => {
+				hung = setTimeout(() => console.log(`LAUNCH ${i} SLOW at "${step}" after ${Date.now() - t0} ms\n${stacks()}`), 16_000);
+			};
 			try {
 				if (i > 1) {
-					await browser.deleteSession().catch(() => {});
+					if (broken) await freshDriver();
+					else await browser.deleteSession().catch(() => {});
+					broken = false;
 					await sleep(1000);
 					wipe();
+					slow();
 					await browser.reloadSession();
 				}
 				step = 'main window';
@@ -51,7 +81,7 @@ describe('Launch loop', () => {
 				step = 'welcome dialogs';
 				for (let k = 0; k < 8; k++) {
 					const b = await $('//button[normalize-space(.)="Not now"]');
-					if (await b.isExisting()) await b.click();
+					if (await b.isExisting()) await b.click().catch(() => browser.execute((x) => x.click(), b));
 					await sleep(700);
 				}
 				step = 'search box';
@@ -64,7 +94,10 @@ describe('Launch loop', () => {
 				console.log(`LAUNCH ${i} ok ${Date.now() - t0} ms`);
 			} catch (e) {
 				console.log(`LAUNCH ${i} FAILED at "${step}" after ${Date.now() - t0} ms: ${String(e.message).slice(0, 200)}\n${crashes()}`);
+				broken = true;
 				throw e;
+			} finally {
+				clearTimeout(hung);
 			}
 		});
 	}
