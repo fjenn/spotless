@@ -240,7 +240,10 @@ describe('Search', () => {
 		await click(box);
 		await box.setValue(SONG_Q);
 		await browser.keys('Enter');
-		await until(async () => (await browser.execute((t) => (document.querySelector('main')?.innerText ?? '').includes(t), r.songs[0].title)), { timeout: 45_000, msg: 'All results' });
+		await until(async () => (await browser.execute((t) => (document.querySelector('main')?.innerText ?? '').includes(t), r.songs[0].title)), { timeout: 45_000, msg: 'All results' }).catch(async (e) => {
+			const page = await browser.execute(() => ({ at: location.href, box: document.querySelector('input')?.value, text: (document.querySelector('main')?.innerText ?? '').slice(0, 1200) }));
+			throw new Error(`${e.message}: wanted "${r.songs[0].title}", page ${JSON.stringify(page)}`);
+		});
 		await sleep(1500);
 		await shot('search-all');
 		await search(SONG_Q);
@@ -318,7 +321,9 @@ describe('Spotify import', () => {
 				return s && (s.done >= Math.min(5, s.total) || /done|review|finished/i.test(s.phase)) ? s : null;
 			},
 			{ timeout: 180_000, every: 2000, msg: 'import matching' }
-		);
+		).catch(async (e) => {
+			throw new Error(`${e.message}: ${JSON.stringify(await inv('import_status')).slice(0, 600)} || ${sys.logText().split('\n').filter((l) => /import|bot/i.test(l)).slice(-6).join(' || ')}`);
+		});
 		await sleep(1000);
 		await shot('import-progress');
 		assert.ok(done.matched > 0, `matched ${done.matched}/${done.total}`);
