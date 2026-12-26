@@ -1,0 +1,135 @@
+# Builds the iPhone app for the simulator and runs its tests there: unit and snapshot tests, the UI
+# flows on the mock core, then the app itself on the real core with screenshots. Nothing is signed,
+# uploaded or published, and no secrets are used.
+#
+# Start it by pushing a branch named ci/ios…, or from the Actions tab (iOS simulator > Run workflow).
+# The snapshots were recorded on another Mac, so a run that differs keeps its images and results in
+# the ios-simulator artifact.
+name: iOS simulator
+
+on:
+  push:
+    branches: ["ci/ios**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-simulator-${{ github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    runs-on: macos-26   # Xcode 26: the app uses iOS 26 APIs
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [EncoreTests]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ios-simulator
+          workspaces: ". -> target/ios"
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/encore-cache
+          key: libmpv-iina-arm64-${{ hashFiles('scripts/macos/fetch-libmpv.sh') }}
+
+      - name: libmpv (host, for the bindings build)
+        env:
+          ENCORE_CACHE: ${{ runner.temp }}/encore-cache
+        run: echo "LIBRARY_PATH=$(scripts/macos/fetch-libmpv.sh --arch arm64 | tail -1)" >> "$GITHUB_ENV"
+
+      - name: Rust core for the simulator
+        run: scripts/build-ios-core.sh --sim
+
+      - name: The committed Swift bindings are current
+        run: git diff --exit-code --stat -- ios/EncoreCore/Sources
+
+      - name: Pick a simulator
+        run: |
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodebuild -version
+          SIM=$(xcrun simctl list devices available -j | python3 -I -c 'import json,sys
+          d=json.load(sys.stdin)["devices"]
+          p=[(k,x["name"],x["udid"]) for k in sorted(d) if "iOS" in k for x in d[k] if x["name"].startswith("iPhone 1")]
+          p.sort(key=lambda t:(t[1]!="iPhone 17 Pro",))
+          print(p[0][0].split(".")[-1], p[0][1], file=sys.stderr); print(p[0][2])')
+          echo "SIM=$SIM" >> "$GITHUB_ENV"
+          xcrun simctl boot "$SIM"; xcrun simctl bootstatus "$SIM" -b
+
+      - name: Build
+        run: |
+          cd ios/Encore && xcodegen generate -q
+          status=0
+          xcodebuild -scheme Encore -destination "id=$SIM" -derivedDataPath build/dd build-for-testing -quiet > "$RUNNER_TEMP/build.log" 2>&1 || status=$?
+          grep -E "error:|\*\* " "$RUNNER_TEMP/build.log" | sort -u | head -40 || true
+          exit $status
+
+      - name: ${{ matrix.suite }}
+        run: |
+          cd ios/Encore
+          set -o pipefail
+          xcodebuild test-without-building -scheme Encore -destination "id=$SIM" -derivedDataPath build/dd \
+            -only-testing:${{ matrix.suite }} -resultBundlePath "$RUNNER_TEMP/${{ matrix.suite }}.xcresult" 2>&1 \
+            | tee "$RUNNER_TEMP/${{ matrix.suite }}.log" \
+            | grep -E "error:|Executed|\*\* TEST|failed \(|crashed" | cut -c1-300
+
+      - name: The app itself, on the real core
+        if: always() && matrix.suite == 'EncoreTests'
+        run: |
+          cd ios/Encore
+          APP=build/dd/Build/Products/Debug-iphonesimulator/Encore.app
+          mkdir -p "$RUNNER_TEMP/shots"
+          xcrun simctl uninstall "$SIM" app.spotlessmusic.ios || true
+          xcrun simctl install "$SIM" "$APP"
+          for n in 1 2 3; do
+            xcrun simctl launch "$SIM" app.spotlessmusic.ios | tee /tmp/launch
+            sleep 12
+            xcrun simctl io "$SIM" screenshot "$RUNNER_TEMP/shots/launch-$n.png" >/dev/null 2>&1
+            pid=$(awk '{print $2}' /tmp/launch)
+            kill -0 "$pid" || { echo "::error::the app was gone 12 s after launch $n"; exit 1; }
+            sips -Z 700 -s format jpeg "$RUNNER_TEMP/shots/launch-$n.png" --out /tmp/s.jpg >/dev/null
+            echo "SHOT launch-$n $(base64 -i /tmp/s.jpg | tr -d '\n')"
+            xcrun simctl terminate "$SIM" app.spotlessmusic.ios
+          done
+
+      # A podcast, straight from its feed: YouTube refuses to play anything to most CI machines.
+      - name: Sound plays, in the foreground and in the background
+        if: always() && matrix.suite == 'EncoreTests'
+        run: |
+          LOG="$RUNNER_TEMP/playback.log"
+          (xcrun simctl launch --console-pty "$SIM" app.spotlessmusic.ios -volume 0 -traceAudio YES \
+            -videoEpisode https://feeds.npr.org/510289/podcast.xml > "$LOG" 2>&1 &)
+          sleep 45
+          xcrun simctl io "$SIM" screenshot "$RUNNER_TEMP/shots/playing.png" >/dev/null 2>&1
+          sips -Z 700 -s format jpeg "$RUNNER_TEMP/shots/playing.png" --out /tmp/s.jpg >/dev/null
+          echo "SHOT playing $(base64 -i /tmp/s.jpg | tr -d '\n')"
+          xcrun simctl launch "$SIM" com.apple.Preferences >/dev/null; sleep 20
+          grep -aE "POS |VIDEO_STATE" "$LOG" | cut -c1-120 | awk 'NR % 4 == 1'
+          echo "::group::the app's log"
+          DATA="$(xcrun simctl get_app_container "$SIM" app.spotlessmusic.ios data)"
+          find "$DATA" -name '*.log' -exec tail -60 {} + | cut -c1-300
+          grep -av "POS " "$LOG" | cut -c1-300 | tail -40
+          echo "::endgroup::"
+          grep -aE "POS .*paused=0 app=foreground" "$LOG" | grep -vq "pos=0.00" || { echo "::error::no sound in the foreground"; exit 1; }
+          grep -aE "POS .*paused=0 app=background" "$LOG" >/dev/null || { echo "::error::no sound in the background"; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-simulator-${{ matrix.suite }}
+          path: |
+            ${{ runner.temp }}/*.log
+            ${{ runner.temp }}/*.xcresult
+            ${{ runner.temp }}/shots
+          retention-days: 7
