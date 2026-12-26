@@ -422,8 +422,8 @@ final class VideoStore {
         // does), or an album from its first track with a music video. Then `-videoAuto`.
         let pick = UserDefaults.standard.string(forKey: "videoPick")
         let auto = UserDefaults.standard.bool(forKey: "videoAuto")
-        // stream: video-pods. `-videoEpisode <id|first>`: play that episode (or the first one of the
-        // first followed show) and open Now Playing.
+        // stream: video-pods. `-videoEpisode <id|first|feed URL>`: play that episode (or the first one
+        // of the first followed show, or of that RSS feed) and open Now Playing.
         let episode = UserDefaults.standard.string(forKey: "videoEpisode")
         guard pick != nil || auto || episode != nil, let app else { return installSwitchNotifications() }
         Task {
@@ -432,6 +432,8 @@ final class VideoStore {
                 if id == "first" {
                     if let show = (try? await app.core.podcastFollows())?.first,
                        let page = try? await app.core.podcastShow(id: show.id, sort: .newest) { eps = page.episodes }
+                } else if id.hasPrefix("http") {
+                    if let page = try? await app.core.podcastShow(id: id, sort: .newest) { eps = page.episodes }
                 } else if let e = try? await app.core.podcastEpisode(id: id) { eps = [e] }
                 guard let e = eps.first else { print("VIDEO_STATE episode failed \(id)"); return }
                 app.player.play(eps.map(\.song), at: 0, context: PlayContext(kind: .song, id: nil, title: e.showTitle))
