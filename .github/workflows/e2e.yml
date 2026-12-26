@@ -308,3 +308,36 @@ jobs:
         with:
           name: e2e-windows-signin
           path: ${{ runner.temp }}/e2e-out/
+
+  # Builds this branch unsigned (nothing is published, no secrets) and launches it and the stable
+  # release over and over. Only when asked for: only=mac-launch, rounds in the tag (`mac-40`).
+  mac-launch:
+    if: contains(format(' {0} ', inputs.only), ' mac-launch ')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.18.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build
+        run: |
+          brew install mpv
+          scripts/build-mac.sh --release
+      - name: Stable release, to compare
+        run: |
+          gh release download v1.0.7 --repo "$GITHUB_REPOSITORY" --pattern Spotless.dmg --dir "$RUNNER_TEMP"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" "$RUNNER_TEMP/Spotless.dmg"
+          mkdir -p "$RUNNER_TEMP/old"; cp -R "$RUNNER_TEMP/dmg/Spotless.app" "$RUNNER_TEMP/old/"
+      - name: Launch loop
+        run: |
+          n="${TAG//[^0-9]/}"
+          e2e/scripts/launch-loop-mac.sh "${n:-10}" "new=$PWD/target/release/bundle/macos/Spotless.app" "old=$RUNNER_TEMP/old/Spotless.app"
