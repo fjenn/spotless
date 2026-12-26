@@ -68,6 +68,7 @@ jobs:
           xcrun simctl boot "$SIM"; xcrun simctl bootstatus "$SIM" -b
 
       - name: Build
+        id: build
         run: |
           cd ios/Encore && xcodegen generate -q
           status=0
@@ -75,17 +76,8 @@ jobs:
           grep -E "error:|\*\* " "$RUNNER_TEMP/build.log" | sort -u | head -40 || true
           exit $status
 
-      - name: ${{ matrix.suite }}
-        run: |
-          cd ios/Encore
-          set -o pipefail
-          xcodebuild test-without-building -scheme Encore -destination "id=$SIM" -derivedDataPath build/dd \
-            -only-testing:${{ matrix.suite }} -resultBundlePath "$RUNNER_TEMP/${{ matrix.suite }}.xcresult" 2>&1 \
-            | tee "$RUNNER_TEMP/${{ matrix.suite }}.log" \
-            | grep -E "error:|Executed|\*\* TEST|failed \(|crashed" | cut -c1-300
-
       - name: The app itself, on the real core
-        if: always() && matrix.suite == 'EncoreTests'
+        if: matrix.suite == 'EncoreTests'
         run: |
           cd ios/Encore
           APP=build/dd/Build/Products/Debug-iphonesimulator/Encore.app
@@ -105,7 +97,7 @@ jobs:
 
       # A podcast, straight from its feed: YouTube refuses to play anything to most CI machines.
       - name: Sound plays, in the foreground and in the background
-        if: always() && matrix.suite == 'EncoreTests'
+        if: always() && steps.build.outcome == 'success' && matrix.suite == 'EncoreTests'
         run: |
           LOG="$RUNNER_TEMP/playback.log"
           (xcrun simctl launch --console-pty "$SIM" app.spotlessmusic.ios -volume 0 -traceAudio YES \
@@ -123,6 +115,16 @@ jobs:
           echo "::endgroup::"
           grep -aE "POS .*paused=0 app=foreground" "$LOG" | grep -vq "pos=0.00" || { echo "::error::no sound in the foreground"; exit 1; }
           grep -aE "POS .*paused=0 app=background" "$LOG" >/dev/null || { echo "::error::no sound in the background"; exit 1; }
+
+      - name: ${{ matrix.suite }}
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          cd ios/Encore
+          set -o pipefail
+          xcodebuild test-without-building -scheme Encore -destination "id=$SIM" -derivedDataPath build/dd \
+            -only-testing:${{ matrix.suite }} -resultBundlePath "$RUNNER_TEMP/${{ matrix.suite }}.xcresult" 2>&1 \
+            | tee "$RUNNER_TEMP/${{ matrix.suite }}.log" \
+            | grep -E "error:|Executed|\*\* TEST|failed \(|crashed" | cut -c1-300
 
       - uses: actions/upload-artifact@v4
         if: always()
