@@ -65,6 +65,27 @@ const ADD_ACCOUNT_URL: &str = "https://accounts.google.com/AddSession?service=yo
 /// hand-off that doesn't take is not repeated every second. Reset when a window opens.
 static HANDED_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Which sign-in the window belongs to: one more every time it opens or is closed. A capture whose
+/// number is no longer current is over, even if the window itself lives on ([`put_away`]).
+static SIGN_IN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Wakes the running capture before its next tick.
+static NUDGE: Mutex<Option<tokio::sync::mpsc::UnboundedSender<()>>> = Mutex::new(None);
+
+fn nudge() {
+    if let Some(tx) = NUDGE.lock().unwrap().as_ref() {
+        let _ = tx.send(());
+    }
+}
+
+fn next_sign_in() -> u64 {
+    SIGN_IN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+}
+
+fn is_current(sign_in: u64) -> bool {
+    SIGN_IN.load(std::sync::atomic::Ordering::SeqCst) == sign_in
+}
+
 /// Size of the sign-in window, in logical pixels.
 const LOGIN_SIZE: (f64, f64) = (480.0, 680.0);
 
@@ -85,7 +106,11 @@ pub fn open_login(app: AppHandle, state: Arc<AppState>, add_account: bool) {
     let app2 = app.clone();
     let dispatched = app.run_on_main_thread(move || {
         // Already open: bring it back rather than building a second one under the same label.
-        if let Some(w) = app2.get_webview_window(LOGIN_LABEL) {
+        let existing = app2.get_webview_window(LOGIN_LABEL);
+        if let Some(w) = existing
+            .as_ref()
+            .filter(|w| cfg!(not(target_os = "windows")) || w.is_visible().unwrap_or(true))
+        {
             let _ = w.unminimize();
             let _ = w.show();
             let _ = w.set_focus();
@@ -105,20 +130,30 @@ pub fn open_login(app: AppHandle, state: Arc<AppState>, add_account: bool) {
         HANDED_OFF.store(false, std::sync::atomic::Ordering::SeqCst);
         let url = if add_account { ADD_ACCOUNT_URL } else { LOGIN_URL };
         let Ok(url) = tauri::Url::parse(url) else { return };
+        // The window of an earlier sign-in, put away (Windows, see `put_away`): use it again.
+        if let Some(w) = existing {
+            if let Err(e) = w.navigate(url) {
+                let _ = app2.emit("login-error", format!("Couldn't open the sign-in window: {e}"));
+                return;
+            }
+            if let Some((x, y)) = app2.get_webview_window("main").and_then(|m| centred_on(&m)) {
+                let _ = w.set_position(tauri::LogicalPosition::new(x, y));
+            }
+            let _ = w.show();
+            let _ = w.set_focus();
+            watch(app2, state);
+            return;
+        }
         // Every page load and navigation wakes the cookie poll, so a finished login is seen at
         // once rather than at the next tick.
-        let (tx, nudge) = tokio::sync::mpsc::unbounded_channel::<()>();
-        let tx2 = tx.clone();
         let builder = WebviewWindowBuilder::new(&app2, LOGIN_LABEL, WebviewUrl::External(url))
             .title("Sign in to YouTube Music · Spotless")
             .inner_size(LOGIN_SIZE.0, LOGIN_SIZE.1)
             .skip_taskbar(true)
             .minimizable(false)
-            .on_page_load(move |_w, _payload| {
-                let _ = tx.send(());
-            })
-            .on_navigation(move |_url| {
-                let _ = tx2.send(());
+            .on_page_load(|_w, _payload| nudge())
+            .on_navigation(|_url| {
+                nudge();
                 true
             });
         let builder = match LOGIN_UA {
@@ -146,22 +181,17 @@ pub fn open_login(app: AppHandle, state: Arc<AppState>, add_account: bool) {
         match crate::http::proxied(builder).build() {
             Ok(win) => {
                 no_webgl(&win);
-                let app = app2.clone();
-                tauri::async_runtime::spawn(async move {
-                    let mut nudge = nudge;
-                    let end = encore_core::login::capture(
-                        &state,
-                        || read_login_jar(&app),
-                        &mut nudge,
-                        encore_core::login::POLL,
-                        encore_core::login::TIMEOUT,
-                    )
-                    .await;
-                    tracing::info!(?end, "sign-in window finished");
-                    // Also after a manual close (`Cancelled`): nothing left to close, but the
-                    // main window still needs its focus back.
-                    close_login(&app);
-                });
+                #[cfg(target_os = "windows")]
+                {
+                    let app = app2.clone();
+                    win.on_window_event(move |event| {
+                        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                            api.prevent_close();
+                            close_login(&app);
+                        }
+                    });
+                }
+                watch(app2, state);
             }
             Err(e) => {
                 let _ = app2.emit("login-error", format!("Couldn't open the sign-in window: {e}"));
@@ -171,6 +201,29 @@ pub fn open_login(app: AppHandle, state: Arc<AppState>, add_account: bool) {
     if let Err(e) = dispatched {
         let _ = app.emit("login-error", format!("Couldn't open the sign-in window: {e}"));
     }
+}
+
+/// Run the capture for the sign-in window that was just opened, and close the window when it ends.
+fn watch(app: AppHandle, state: Arc<AppState>) {
+    let sign_in = next_sign_in();
+    let (tx, mut woken) = tokio::sync::mpsc::unbounded_channel::<()>();
+    *NUDGE.lock().unwrap() = Some(tx);
+    tauri::async_runtime::spawn(async move {
+        let end = encore_core::login::capture(
+            &state,
+            || read_login_jar(&app, sign_in),
+            &mut woken,
+            encore_core::login::POLL,
+            encore_core::login::TIMEOUT,
+        )
+        .await;
+        tracing::info!(?end, "sign-in window finished");
+        // Also after a manual close (`Cancelled`): nothing left to close, but the main window
+        // still needs its focus back. Not when the window is already busy with a later sign-in.
+        if is_current(sign_in) || end != encore_core::login::End::Cancelled {
+            close_login(&app);
+        }
+    });
 }
 
 /// Close the sign-in window (the main window's Cancel). The capture sees it gone and reports
@@ -196,7 +249,10 @@ fn centred_on(main: &tauri::WebviewWindow) -> Option<(f64, f64)> {
 /// If the window sits on YouTube Music signed out while Google already has the user signed in
 /// (a login flow that skipped YouTube's hand-off), it is sent through the hand-off once, so the
 /// user never has to press YTM's own "Sign in".
-async fn read_login_jar(app: &AppHandle) -> Option<String> {
+async fn read_login_jar(app: &AppHandle, sign_in: u64) -> Option<String> {
+    if !is_current(sign_in) {
+        return None;
+    }
     let (tx, rx) = tokio::sync::oneshot::channel();
     let app2 = app.clone();
     app.run_on_main_thread(move || {
@@ -553,6 +609,9 @@ mod tests {
 /// Close the sign-in window and hand focus back to the main window: macOS otherwise activates
 /// whichever app was in front before, as if Spotless had been left.
 fn close_login(app: &AppHandle) {
+    #[cfg(target_os = "windows")]
+    put_away(app);
+    #[cfg(not(target_os = "windows"))]
     close(app, LOGIN_LABEL);
     // After the window is really gone: macOS picks the next active app once the destroy lands.
     let app = app.clone();
@@ -566,6 +625,30 @@ fn close_login(app: &AppHandle) {
                 let _ = main.set_focus();
             }
         });
+    });
+}
+
+/// Windows: hide the sign-in window and empty it, for the next sign-in to use again, instead of
+/// destroying it.
+///
+/// WebView2 (seen on 158) can crash while it destroys this window's page: an access violation in
+/// its browser process, on memory it has already freed. All webviews share that process, so the
+/// main window's page went with it and Spotless kept running with a dead window, in about half of
+/// the CI runs of `e2e/scripts/signin-cancel-windows.ps1`.
+#[cfg(target_os = "windows")]
+fn put_away(app: &AppHandle) {
+    let app2 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(w) = app2.get_webview_window(LOGIN_LABEL) else { return };
+        if !w.is_visible().unwrap_or(true) {
+            return;
+        }
+        let _ = w.hide();
+        next_sign_in();
+        nudge();
+        if let Ok(blank) = tauri::Url::parse("about:blank") {
+            let _ = w.navigate(blank);
+        }
     });
 }
 
