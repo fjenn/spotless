@@ -8,6 +8,7 @@ import path from 'node:path';
 
 const ROUNDS = Number(process.env.LAUNCHES || 25);
 const ID = 'app.spotless.desktop';
+const SCRIPTS = path.resolve(import.meta.dirname, '../scripts');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const wipe = () => {
 	for (const d of ['.local/share', '.config', '.cache']) fs.rmSync(path.join(os.homedir(), d, ID), { recursive: true, force: true });
@@ -26,7 +27,13 @@ const crashes = () =>
 	[
 		'samples (pid age cpu rss):', sh('tail -45 /tmp/samples.txt'),
 		'kernel:', sh('sudo dmesg | grep -iE "segfault|trap |oom|killed process|WebKit" | tail -5'),
-		'cores:', sh('for c in $(ls -t /tmp/cores/* 2>/dev/null | head -2); do echo "$c"; sudo timeout 60 gdb -batch -ex "bt 40" -c "$c" $(sudo file "$c" | grep -oP "execfn: .\\K[^\x27]+") 2>/dev/null | grep -aE "^#|signal" | cut -c1-200; done', 150_000),
+		'cores:', sh(`for c in $(ls -t /tmp/cores/* 2>/dev/null | head -2); do echo "$c"
+			exe=/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess; libs=/nowhere
+			if [[ "$SPOTLESS_APP" == *.AppImage ]]; then
+				[ -d /tmp/ai/squashfs-root ] || (mkdir -p /tmp/ai && cd /tmp/ai && "$SPOTLESS_APP" --appimage-extract >/dev/null)
+				exe=$(find /tmp/ai/squashfs-root -name WebKitWebProcess -type f | head -1); libs=/tmp/ai/squashfs-root/usr/lib:/tmp/ai/squashfs-root/usr/lib/x86_64-linux-gnu
+			fi
+			sudo timeout 110 gdb -batch -iex "set solib-search-path $libs" -ex "bt 30" -x ${SCRIPTS}/jsc-rope.py "$exe" "$c" 2>&1 | grep -avE "^(\\[New LWP|warning|Core was)" | cut -c1-420 | head -150; done`, 240_000),
 		'app log:', sh(`find ~/.local/share/${ID} ~/.config/${ID} ~/.cache/${ID} -name "*.log" -exec tail -40 {} + | cut -c1-220`)
 	].join('\n');
 /** After a crash the driver never answers again: start over with a new one. */
