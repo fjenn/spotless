@@ -11,6 +11,28 @@ $Scope = [System.Windows.Automation.TreeScope]
 # What the page offered when a step found nothing to press.
 function Seen($w) { if (-not $w) { return 'no main window' }; ((Buttons $w) | ForEach-Object { $_.Current.Name } | Where-Object { $_ } | Select-Object -Unique) -join ' | ' }
 function Shot($n) { $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height; [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save("$Out\shots\$n.png") }
+# The screen as a small JPEG in the log, for runs whose artifacts are out of reach.
+function LogShot($n) {
+  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $full = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+  [System.Drawing.Graphics]::FromImage($full).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+  $small = New-Object System.Drawing.Bitmap $full, 800, ([int](800 * $b.Height / $b.Width)); $m = New-Object System.IO.MemoryStream
+  $small.Save($m, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+  Write-Host "SHOT $n $([Convert]::ToBase64String($m.ToArray()))"
+}
+# No button found: is the page gone, or only what UI Automation sees of it?
+function Diagnose($p) {
+  LogShot 'stuck'
+  Get-Process msedgewebview2 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "webview2 $($_.Id) cpu=$([Math]::Round($_.CPU,1)) mem=$([int]($_.WorkingSet64/1MB)) responding=$($_.Responding)" }
+  $w = $A::FromHandle((Get-Process -Id $p.Id).MainWindowHandle)
+  $all = $w.FindAll($Scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+  Write-Host "fresh lookup: $($all.Count) elements, $((Buttons $w).Count) buttons, classes: $((($all | ForEach-Object { $_.Current.ClassName }) | Group-Object | Sort-Object Count -Descending | Select-Object -First 8 | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' ')"
+  try { $w.SetFocus() } catch { Write-Host "focus: $_" }
+  Start-Sleep 1; [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 2
+  LogShot 'after-escape'
+  [System.Windows.Forms.SendKeys]::SendWait('^,'); Start-Sleep 4
+  LogShot 'after-settings-key'
+  for ($i = 0; $i -lt 4; $i++) { Write-Host "after $($i*5) s: $((Buttons (Win 'Spotless')).Count) buttons"; Start-Sleep 5 }
+}
 function Win($name) { $A::RootElement.FindFirst($Scope::Children, (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $name))) }
 function Buttons($w) { $w.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button))) }
 function PressAny($w, $name) { $e = $w.FindFirst($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $name))); if ($e) { try { $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); return $true } catch { try { $e.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select(); return $true } catch {} } }; return $false }
@@ -35,7 +57,7 @@ for ($round = 1; $round -le 3; $round++) {
     PressAny $A::RootElement 'Settings' | Out-Null; Start-Sleep 3
     for ($i = 0; $i -lt 10 -and -not $ok; $i++) { $ok = Press $main 'Sign in'; if (-not $ok) { Start-Sleep 1 } }
   }
-  if (-not $ok) { Write-Host "round ${round}: no Sign in button. Buttons: $(Seen $main)"; Write-Host "log: $((Get-Content "$env:APPDATA\app.spotless.desktop\encore.log" -Tail 25) -join "`n")"; Shot "signin-no-button-$round"; break }
+  if (-not $ok) { Write-Host "round ${round}: no Sign in button. Buttons: $(Seen $main)"; Write-Host "log: $((Get-Content "$env:APPDATA\app.spotless.desktop\encore.log" -Tail 25) -join "`n")"; Shot "signin-no-button-$round"; try { Diagnose $p } catch { Write-Host "diagnose: $_" }; break }
   $login = $null
   for ($i = 0; $i -lt 30 -and -not $login; $i++) { Start-Sleep 1; $login = $A::RootElement.FindFirst($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, 'Sign in to YouTube Music · Spotless'))) }
   if (-not $login) { Write-Host "round ${round}: no sign-in window. Buttons: $(Seen $main)"; Shot "signin-no-window-$round"; break }
