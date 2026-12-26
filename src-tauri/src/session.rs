@@ -69,6 +69,15 @@ static HANDED_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// number is no longer current is over, even if the window itself lives on ([`put_away`]).
 static SIGN_IN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Whether a sign-in is using the window. On Windows the window outlives its sign-in
+/// ([`put_away`]), and whether it is visible doesn't answer this: Windows hides it by itself while
+/// the main window is minimized.
+static LOGIN_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn login_open() -> bool {
+    LOGIN_OPEN.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Wakes the running capture before its next tick.
 static NUDGE: Mutex<Option<tokio::sync::mpsc::UnboundedSender<()>>> = Mutex::new(None);
 
@@ -107,9 +116,8 @@ pub fn open_login(app: AppHandle, state: Arc<AppState>, add_account: bool) {
     let dispatched = app.run_on_main_thread(move || {
         // Already open: bring it back rather than building a second one under the same label.
         let existing = app2.get_webview_window(LOGIN_LABEL);
-        if let Some(w) = existing
-            .as_ref()
-            .filter(|w| cfg!(not(target_os = "windows")) || w.is_visible().unwrap_or(true))
+        if let Some(w) =
+            existing.as_ref().filter(|_| cfg!(not(target_os = "windows")) || login_open())
         {
             let _ = w.unminimize();
             let _ = w.show();
@@ -206,6 +214,7 @@ pub fn open_login(app: AppHandle, state: Arc<AppState>, add_account: bool) {
 /// Run the capture for the sign-in window that was just opened, and close the window when it ends.
 fn watch(app: AppHandle, state: Arc<AppState>) {
     let sign_in = next_sign_in();
+    LOGIN_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
     let (tx, mut woken) = tokio::sync::mpsc::unbounded_channel::<()>();
     *NUDGE.lock().unwrap() = Some(tx);
     tauri::async_runtime::spawn(async move {
@@ -640,15 +649,44 @@ fn put_away(app: &AppHandle) {
     let app2 = app.clone();
     let _ = app.run_on_main_thread(move || {
         let Some(w) = app2.get_webview_window(LOGIN_LABEL) else { return };
-        if !w.is_visible().unwrap_or(true) {
-            return;
+        if main_minimized(&app2) {
+            hide_after_restore(app2.clone());
+        } else {
+            let _ = w.hide();
         }
-        let _ = w.hide();
-        next_sign_in();
-        nudge();
-        if let Ok(blank) = tauri::Url::parse("about:blank") {
-            let _ = w.navigate(blank);
+        if LOGIN_OPEN.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            next_sign_in();
+            nudge();
+            if let Ok(blank) = tauri::Url::parse("about:blank") {
+                let _ = w.navigate(blank);
+            }
         }
+    });
+}
+
+#[cfg(target_os = "windows")]
+fn main_minimized(app: &AppHandle) -> bool {
+    app.get_webview_window("main").is_some_and(|m| m.is_minimized().unwrap_or(false))
+}
+
+/// A sign-in that ended while the main window was minimized (the user went off to approve it on
+/// another screen, say). Windows had hidden the sign-in window along with it and shows it again,
+/// finished or not, when the main window comes back: hide it then.
+#[cfg(target_os = "windows")]
+fn hide_after_restore(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        while main_minimized(&app) {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let app2 = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if login_open() {
+                return; // busy with the next sign-in
+            }
+            if let Some(w) = app2.get_webview_window(LOGIN_LABEL) {
+                let _ = w.hide();
+            }
+        });
     });
 }
 

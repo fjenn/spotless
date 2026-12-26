@@ -2,7 +2,9 @@
 # places that script logs (1024x768 runner screen) and Win32 window calls only. UI Automation
 # switches on accessibility in WebView2, which most users never have on, so a crash seen only
 # there would be the test's doing.
-param([Parameter(Mandatory)] [string] $Exe, [switch] $Mini)   # -Mini: the mini player instead
+# -Mini: the mini player instead. -Minimized: close it while the main window is minimized (Windows
+# hides the sign-in window with it), then bring the main window back.
+param([Parameter(Mandatory)] [string] $Exe, [switch] $Mini, [switch] $Minimized)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -Namespace Native -Name W -MemberDefinition @'
@@ -11,6 +13,7 @@ Add-Type -Namespace Native -Name W -MemberDefinition @'
 public struct R { public int L, T, Rt, B; }
 [DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr h, out R r);
 [DllImport("user32.dll")] public static extern bool PostMessageW(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);
+[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);
 [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
 [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, System.UIntPtr e);
 '@
@@ -43,7 +46,13 @@ for ($round = 1; $round -le 3; $round++) {
   if ($login -eq [IntPtr]::Zero) { Write-Host "round ${round}: no window called $title"; LogShot "no-window-$round"; break }
   Start-Sleep 5
   if ($round -eq 1) { LogShot 'open' }
+  if ($Minimized) {
+    $main = [Native.W]::FindWindowW([NullString]::Value, 'Spotless')
+    [Native.W]::ShowWindow($main, 6) | Out-Null; Start-Sleep 2
+    Write-Host "round ${round}: main minimized, sign-in window visible: $([Native.W]::IsWindowVisible($login))"
+  }
   [Native.W]::PostMessageW($login, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null   # WM_CLOSE, what ✕ sends
+  if ($Minimized) { Start-Sleep 3; [Native.W]::ShowWindow($main, 9) | Out-Null }
   Start-Sleep 9
   if ([Native.W]::IsWindowVisible($login)) { Write-Host "round ${round}: the window is still there"; LogShot 'still-there'; break }
   if ($browser.HasExited) { Write-Host ("round $round browser ENDED at $($browser.ExitTime.ToString('HH:mm:ss.fff')) code 0x{0:X}" -f $browser.ExitCode); LogShot 'ended'; break }

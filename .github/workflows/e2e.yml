@@ -301,6 +301,7 @@ jobs:
         shell: pwsh
         run: |
           if ($env:TAG -match 'mini') { ./e2e/scripts/signin-cancel-mouse.ps1 -Exe $env:SPOTLESS_APP -Mini }
+          elseif ($env:TAG -match 'minimized') { ./e2e/scripts/signin-cancel-mouse.ps1 -Exe $env:SPOTLESS_APP -Minimized }
           elseif ($env:TAG -match 'mouse') { ./e2e/scripts/signin-cancel-mouse.ps1 -Exe $env:SPOTLESS_APP }
           else { ./e2e/scripts/signin-cancel-windows.ps1 -Exe $env:SPOTLESS_APP }
       - uses: actions/upload-artifact@v4
