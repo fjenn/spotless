@@ -65,10 +65,6 @@ const ADD_ACCOUNT_URL: &str = "https://accounts.google.com/AddSession?service=yo
 /// hand-off that doesn't take is not repeated every second. Reset when a window opens.
 static HANDED_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Windows: the sign-in window was closed by the user, is hidden, and waits for the capture to end
-/// before it is destroyed (see [`put_away`]). Reset when a window opens.
-static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// Size of the sign-in window, in logical pixels.
 const LOGIN_SIZE: (f64, f64) = (480.0, 680.0);
 
@@ -90,7 +86,6 @@ pub fn open_login(app: AppHandle, state: Arc<AppState>, add_account: bool) {
     let dispatched = app.run_on_main_thread(move || {
         // Already open: bring it back rather than building a second one under the same label.
         if let Some(w) = app2.get_webview_window(LOGIN_LABEL) {
-            CLOSING.store(false, std::sync::atomic::Ordering::SeqCst);
             let _ = w.unminimize();
             let _ = w.show();
             let _ = w.set_focus();
@@ -108,7 +103,6 @@ pub fn open_login(app: AppHandle, state: Arc<AppState>, add_account: bool) {
             }
         }
         HANDED_OFF.store(false, std::sync::atomic::Ordering::SeqCst);
-        CLOSING.store(false, std::sync::atomic::Ordering::SeqCst);
         let url = if add_account { ADD_ACCOUNT_URL } else { LOGIN_URL };
         let Ok(url) = tauri::Url::parse(url) else { return };
         // Every page load and navigation wakes the cookie poll, so a finished login is seen at
@@ -152,16 +146,6 @@ pub fn open_login(app: AppHandle, state: Arc<AppState>, add_account: bool) {
         match crate::http::proxied(builder).build() {
             Ok(win) => {
                 no_webgl(&win);
-                #[cfg(target_os = "windows")]
-                {
-                    let login = win.clone();
-                    win.on_window_event(move |event| {
-                        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                            api.prevent_close();
-                            put_away(&login);
-                        }
-                    });
-                }
                 let app = app2.clone();
                 tauri::async_runtime::spawn(async move {
                     let mut nudge = nudge;
@@ -192,24 +176,7 @@ pub fn open_login(app: AppHandle, state: Arc<AppState>, add_account: bool) {
 /// Close the sign-in window (the main window's Cancel). The capture sees it gone and reports
 /// `login-cancelled`.
 pub fn cancel_login(app: &AppHandle) {
-    #[cfg(target_os = "windows")]
-    if let Some(w) = app.get_webview_window(LOGIN_LABEL) {
-        return put_away(&w);
-    }
     close_login(app);
-}
-
-/// Hide the sign-in window and let the capture destroy it, instead of closing it on the spot.
-///
-/// wry reads WebView2's cookies with a nested message loop on the main thread, so a close that
-/// arrives during the capture's once-a-second read tore the webview down underneath it. That took
-/// the whole WebView2 browser process along, the main window's page included: Spotless kept
-/// running with a dead window, in about half of the CI runs. The capture sees
-/// [`CLOSING`] at its next look, between reads, and [`close_login`] destroys the window then.
-#[cfg(target_os = "windows")]
-fn put_away(login: &tauri::WebviewWindow) {
-    CLOSING.store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = login.hide();
 }
 
 /// Top-left corner that centres the sign-in window over the main window, in logical pixels.
@@ -230,9 +197,6 @@ fn centred_on(main: &tauri::WebviewWindow) -> Option<(f64, f64)> {
 /// (a login flow that skipped YouTube's hand-off), it is sent through the hand-off once, so the
 /// user never has to press YTM's own "Sign in".
 async fn read_login_jar(app: &AppHandle) -> Option<String> {
-    if CLOSING.load(std::sync::atomic::Ordering::SeqCst) {
-        return None;
-    }
     let (tx, rx) = tokio::sync::oneshot::channel();
     let app2 = app.clone();
     app.run_on_main_thread(move || {
