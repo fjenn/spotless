@@ -1020,29 +1020,22 @@ describe('OS integration', () => {
 });
 
 describe('Sign-in window (last: it opens and closes a second webview)', () => {
-	it('YouTube sign-in window opens and cancels', async function () {
-		try {
-			await signInRound();
-		} catch (e) {
-			// On Windows, with msedgedriver attached to WebView2's DevTools port, the browser process
-			// sometimes drops the DevTools connection as the sign-in webview closes ("browser has
-			// closed the connection"). Without DevTools the app is fine: the windows-signin job opens
-			// and closes the window 3 times on a plain launch and checks the app stays whole.
-			if (sys.IS_WIN && /invalid session|disconnected|closed the connection/i.test(String(e?.message)))
-				return envSkip(this, 'YouTube sign-in window opens and cancels', 'DevTools-attached artifact; covered by the windows-signin job (no WebDriver)');
-			throw e;
-		}
+	// Twice: on Windows the window is put away and used again, not destroyed.
+	it('YouTube sign-in window opens and cancels', async () => {
+		await signInRound();
+		await signInRound();
 	});
 });
 
 async function signInRound() {
 	{
 		const wins = async () => (await inv('plugin:window|get_all_windows').catch(() => [])) ?? [];
+		const open = async () => (await wins()).includes('login') && (await inv('plugin:window|is_visible', { label: 'login' }));
 		inv('login_webview', { addAccount: false }).catch(() => {});
-		await until(async () => (await wins()).includes('login'), { timeout: 30_000, msg: 'login window' });
+		await until(open, { timeout: 30_000, msg: 'login window' });
 		await sleep(4000);
 		await inv('cancel_login');
-		await until(async () => !(await wins()).includes('login'), { timeout: 15_000, msg: 'login window closed' });
+		await until(async () => !(await open()), { timeout: 15_000, msg: 'login window closed' });
 		await sleep(3000);
 		// The app is still whole: main answers and plays on.
 		await toMain();
