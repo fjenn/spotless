@@ -11,7 +11,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, "ci/ios**"]
 
 concurrency:
   group: ci-${{ github.ref }}
