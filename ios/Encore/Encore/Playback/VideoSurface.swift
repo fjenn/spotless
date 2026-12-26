@@ -433,6 +433,10 @@ final class VideoStore {
                     if let show = (try? await app.core.podcastFollows())?.first,
                        let page = try? await app.core.podcastShow(id: show.id, sort: .newest) { eps = page.episodes }
                 } else if id.hasPrefix("http") {
+                    // The feed's own file, not its YouTube version: this check has to work without YouTube.
+                    #if DEBUG
+                    _ = try? await app.core.podcastSetYouTubeMatch(false)
+                    #endif
                     if let page = try? await app.core.podcastShow(id: id, sort: .newest) { eps = page.episodes }
                 } else if let e = try? await app.core.podcastEpisode(id: id) { eps = [e] }
                 guard let e = eps.first else { print("VIDEO_STATE episode failed \(id)"); return }
