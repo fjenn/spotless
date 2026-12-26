@@ -44,6 +44,16 @@ function BrowserEnd($n) {
 }
 function Why {
   Get-ChildItem "$env:LOCALAPPDATA\app.spotless.desktop\EBWebView\Crashpad" -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "crashpad: $($_.Name) $($_.Length) $($_.LastWriteTime.ToString('HH:mm:ss'))" }
+  # The stack of the crash, with Microsoft's public symbols.
+  $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
+  $dmp = Get-ChildItem "$env:LOCALAPPDATA\app.spotless.desktop\EBWebView\Crashpad" -Recurse -Filter *.dmp -ErrorAction SilentlyContinue | Select-Object -First 1
+  Write-Host "cdb: $(Test-Path $cdb) dump: $($dmp.FullName)"
+  if ($dmp -and (Test-Path $cdb)) {
+    $job = Start-Job { param($c, $d) & $c -z $d -y 'srv*C:\sym*https://msdl.microsoft.com/download/symbols' -c '.lines -d; .ecxr; r; kc 60; !analyze -v; q' 2>&1 } -ArgumentList $cdb, $dmp.FullName
+    Wait-Job $job -Timeout 540 | Out-Null
+    Receive-Job $job | Select-Object -First 220 | ForEach-Object { Write-Host "cdb> $_" }
+  }
+  return
   foreach ($l in 'Application', 'System') { Get-WinEvent -FilterHashtable @{ LogName = $l; StartTime = (Get-Date).AddMinutes(-3) } -ErrorAction SilentlyContinue | Select-Object -First 25 | ForEach-Object { $t = "$($_.Message)" -replace '\s+', ' '; Write-Host "event $l $($_.TimeCreated.ToString('HH:mm:ss')) $($_.ProviderName) $($_.Id) $($t.Substring(0, [Math]::Min(200, $t.Length)))" } }
   Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -gt (Get-Date).AddMinutes(-3) } | ForEach-Object { Write-Host "started $($_.CreationDate.ToString('HH:mm:ss')) $($_.Name)" }
 }
