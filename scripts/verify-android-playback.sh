@@ -8,7 +8,8 @@
 # Uses the debug build of the app itself (MainActivity with its launch arguments) and the
 # `traceAudio` POS lines (logcat tag SpotlessAudio), like scripts/verify-ios-audio.sh.
 #
-#   ANDROID_SERIAL=emulator-5590 scripts/verify-android-playback.sh [videoId]
+#   ANDROID_SERIAL=emulator-5590 scripts/verify-android-playback.sh [videoId | podcast feed URL]
+# A feed needs no YouTube, which refuses to play anything to most CI machines.
 # Needs: ANDROID_HOME, a booted emulator, and the debug APK built (cd android && ./gradlew :app:assembleDebug).
 # Environment (CI, .github/workflows/android.yml):
 #   ANDROID_SERIAL  the device; default: the only one attached, else emulator-5590
@@ -73,7 +74,8 @@ adb install -r "$APK" >/dev/null || { echo "install failed"; exit 2; }
 adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS 2>/dev/null || true
 adb shell am force-stop $PKG
 adb logcat -c
-adb shell am start -n "$ACTIVITY" --es videoPick "$SONG" --ez traceAudio true --ei volume 30 >/dev/null
+case "$SONG" in http*) PICK=videoEpisode ;; *) PICK=videoPick ;; esac
+adb shell am start -n "$ACTIVITY" --es $PICK "$SONG" --ez traceAudio true --ei volume 30 >/dev/null
 
 # 1. plays, and the position advances in real time
 if wait_for 90 is_playing; then
