@@ -45,6 +45,13 @@ for attempt in 1 2; do
   [ "$playback" = 0 ] && break
 done
 if [ "$playback" != 0 ]; then
+  # YouTube refuses most CI addresses: a podcast goes through the same playback layer without it.
+  echo "::group::3. app: verify-android-playback.sh on a podcast"
+  VERIFY_OUT="$OUT/playback-podcast" scripts/verify-android-playback.sh "${PODCAST_FEED:-https://feeds.npr.org/510289/podcast.xml}" 2>&1 \
+    | sed -E 's/^(PASS|FAIL) /\1  podcast/' | tee "$OUT/podcast.txt"
+  echo "::endgroup::"
+fi
+if [ "$playback" != 0 ]; then
   if [ "${PLAYBACK_REQUIRED:-true}" = true ]; then
     echo "::error::the playback verification failed twice (see playback-*.txt and the screenshots)"
   else

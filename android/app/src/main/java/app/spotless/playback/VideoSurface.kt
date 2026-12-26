@@ -497,8 +497,8 @@ class VideoStore private constructor() {
         // does), or an album from its first track with a music video. Then `videoAuto`.
         val pick = LaunchArguments.string("videoPick")
         val auto = LaunchArguments.bool("videoAuto")
-        // stream: video-pods. `videoEpisode <id|first>`: play that episode (or the first one of the
-        // first followed show) and open Now Playing.
+        // stream: video-pods. `videoEpisode <id|first|feed URL>`: play that episode (or the first one
+        // of the first followed show, or of that RSS feed) and open Now Playing.
         val episode = LaunchArguments.string("videoEpisode")
         val app = app
         if ((pick == null && !auto && episode == null) || app == null) return installSwitchNotifications()
@@ -508,6 +508,8 @@ class VideoStore private constructor() {
                 if (episode == "first") {
                     val show = try { app.core.podcastFollows().firstOrNull() } catch (_: Throwable) { null }
                     if (show != null) eps = try { app.core.podcastShow(show.id, EpisodeSort.newest).episodes } catch (_: Throwable) { emptyList() }
+                } else if (episode.startsWith("http")) {
+                    eps = try { app.core.podcastShow(episode, EpisodeSort.newest).episodes } catch (_: Throwable) { emptyList() }
                 } else {
                     try { eps = listOf(app.core.podcastEpisode(episode)) } catch (_: Throwable) {}
                 }
