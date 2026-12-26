@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   simulator:
-    runs-on: macos-15
+    runs-on: macos-26   # Xcode 26: the app uses iOS 26 APIs
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -61,8 +61,8 @@ jobs:
           xcodebuild -version
           SIM=$(xcrun simctl list devices available -j | python3 -I -c 'import json,sys
           d=json.load(sys.stdin)["devices"]
-          p=[(k,x["name"],x["udid"]) for k in sorted(d) if "iOS" in k for x in d[k] if x["name"].startswith("iPhone 16")]
-          p.sort(key=lambda t:(t[1]!="iPhone 16 Pro",))
+          p=[(k,x["name"],x["udid"]) for k in sorted(d) if "iOS" in k for x in d[k] if x["name"].startswith("iPhone 1")]
+          p.sort(key=lambda t:(t[1]!="iPhone 17 Pro",))
           print(p[0][0].split(".")[-1], p[0][1], file=sys.stderr); print(p[0][2])')
           echo "SIM=$SIM" >> "$GITHUB_ENV"
           xcrun simctl boot "$SIM"; xcrun simctl bootstatus "$SIM" -b
@@ -70,8 +70,10 @@ jobs:
       - name: Build
         run: |
           cd ios/Encore && xcodegen generate -q
-          xcodebuild -scheme Encore -destination "id=$SIM" -derivedDataPath build/dd build-for-testing -quiet 2>&1 | grep -E "error:|\*\* " || true
-          ls -d build/dd/Build/Products/Debug-iphonesimulator/Encore.app
+          status=0
+          xcodebuild -scheme Encore -destination "id=$SIM" -derivedDataPath build/dd build-for-testing -quiet > "$RUNNER_TEMP/build.log" 2>&1 || status=$?
+          grep -E "error:|\*\* " "$RUNNER_TEMP/build.log" | sort -u | head -40 || true
+          exit $status
 
       - name: ${{ matrix.suite }}
         run: |
@@ -100,6 +102,22 @@ jobs:
             echo "SHOT launch-$n $(base64 -i /tmp/s.jpg | tr -d '\n')"
             xcrun simctl terminate "$SIM" app.spotlessmusic.ios
           done
+
+      # A podcast, straight from its feed: YouTube refuses to play anything to most CI machines.
+      - name: Sound plays, in the foreground and in the background
+        if: always() && matrix.suite == 'EncoreTests'
+        run: |
+          LOG="$RUNNER_TEMP/playback.log"
+          (xcrun simctl launch --console-pty "$SIM" app.spotlessmusic.ios -volume 0 -traceAudio YES \
+            -videoEpisode https://feeds.npr.org/510289/podcast.xml > "$LOG" 2>&1 &)
+          sleep 45
+          xcrun simctl io "$SIM" screenshot "$RUNNER_TEMP/shots/playing.png" >/dev/null 2>&1
+          sips -Z 700 -s format jpeg "$RUNNER_TEMP/shots/playing.png" --out /tmp/s.jpg >/dev/null
+          echo "SHOT playing $(base64 -i /tmp/s.jpg | tr -d '\n')"
+          xcrun simctl launch "$SIM" com.apple.Preferences >/dev/null; sleep 20
+          grep -aE "POS |VIDEO_STATE" "$LOG" | tail -30
+          grep -aE "POS .*paused=0 app=foreground" "$LOG" | grep -vq "pos=0.00" || { echo "::error::no sound in the foreground"; exit 1; }
+          grep -aE "POS .*paused=0 app=background" "$LOG" >/dev/null || { echo "::error::no sound in the background"; exit 1; }
 
       - uses: actions/upload-artifact@v4
         if: always()
