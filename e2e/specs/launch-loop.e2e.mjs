@@ -8,6 +8,10 @@ import path from 'node:path';
 
 const ROUNDS = Number(process.env.LAUNCHES || 25);
 const ID = 'app.spotless.desktop';
+/** JavaScriptCore switches to try, out of the run's tag: `x-JSC_useHandlerIC=0-1`. The app has to
+ *  start with them, so round 1 (the session the runner opened) is left out. */
+const JSC = [...(process.env.TAG ?? '').matchAll(/(JSC_\w+)=(\w+)/g)];
+for (const [, k, v] of JSC) process.env[k] = v;
 const SCRIPTS = path.resolve(import.meta.dirname, '../scripts');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const wipe = () => {
@@ -66,6 +70,7 @@ describe('Launch loop', () => {
 	});
 	for (let i = 1; i <= ROUNDS; i++) {
 		it(`launch ${i}`, async () => {
+			if (JSC.length && i === 1) return void (broken = true);
 			let step = 'start';
 			const t0 = Date.now();
 			let hung;
@@ -85,6 +90,7 @@ describe('Launch loop', () => {
 				step = 'main window';
 				await toMain();
 				await $('[aria-label="Now playing bar"]').waitForDisplayed({ timeout: 60_000 });
+				if (JSC.length && i === 2) console.log('SWITCHES in the web process:', sh('for p in $(pgrep WebKitWebProces); do sudo cat /proc/$p/environ | tr "\\0" "\\n" | grep ^JSC_; done'));
 				step = 'welcome dialogs';
 				for (let k = 0; k < 8; k++) {
 					const b = await $('//button[normalize-space(.)="Not now"]');
