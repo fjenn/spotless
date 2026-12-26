@@ -299,7 +299,9 @@ jobs:
           "SPOTLESS_APP=$($exe.FullName)" | Out-File -Append $env:GITHUB_ENV
       - name: Sign-in window, opened and closed
         shell: pwsh
-        run: ./e2e/scripts/signin-cancel-windows.ps1 -Exe $env:SPOTLESS_APP
+        run: |
+          if ($env:TAG -match 'mouse') { ./e2e/scripts/signin-cancel-mouse.ps1 -Exe $env:SPOTLESS_APP }
+          else { ./e2e/scripts/signin-cancel-windows.ps1 -Exe $env:SPOTLESS_APP }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
