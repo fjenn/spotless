@@ -11,6 +11,12 @@
 //! jittered backoff, plus sending less (dedupe, a short cache) and pacing what nobody is waiting
 //! for.
 //!
+//! That holds for a burst. An address that keeps asking gets refused outright, for minutes, and the
+//! retries themselves then feed the refusal (one search was 24 requests, and the apps ask again by
+//! themselves). So once several answers in a row are refusals, the wall counts as up: reads stop
+//! being resent, one of them goes out now and then to see whether YouTube answers again, and the
+//! rest wait for that one or fail at once ([`Gate::pass`]).
+//!
 //! Three pieces, all owned by [`crate::InnerTube`] and shared by its clones:
 //! - [`Gate`]: a cap on requests in flight, with background work (Made For You, home shelves,
 //!   canonical lookups) on a token bucket, a lower cap, and behind any waiting user action. A
@@ -117,6 +123,7 @@ pub struct Stats {
     pub deduped: AtomicU64,
     pub cache_hits: AtomicU64,
     pub cut_short: AtomicU64,
+    pub held_back: AtomicU64,
 }
 
 /// A copy of [`Stats`] at one moment.
@@ -138,6 +145,8 @@ pub struct StatsSnapshot {
     pub cache_hits: u64,
     /// Attempts abandoned for answering too slowly (the bot wall's tarpit). Also in `throttled`.
     pub cut_short: u64,
+    /// Calls not sent because the wall is up.
+    pub held_back: u64,
 }
 
 impl Stats {
@@ -152,6 +161,7 @@ impl Stats {
             deduped: g(&self.deduped),
             cache_hits: g(&self.cache_hits),
             cut_short: g(&self.cut_short),
+            held_back: g(&self.held_back),
         }
     }
 
@@ -182,9 +192,68 @@ pub(crate) struct Gate {
     spec_waiting: AtomicUsize,
     bucket: Mutex<Bucket>,
     cooldown: Mutex<Cooldown>,
+    wall: Mutex<Wall>,
+    /// Bumped whenever a look past the wall ends, to wake whoever waits on it.
+    wall_moved: watch::Sender<u64>,
     /// Moving average of how long a successful answer takes to start (ms). See
     /// [`Gate::header_deadline`].
     typical_ms: AtomicU64,
+}
+
+/// Reads refused or left without an answer in a row (no answer in between) before the wall counts
+/// as up. More than one read's own retries: a single unlucky one never raises it.
+const WALL_AFTER: u32 = 8;
+/// From this many on, a read's second attempt waits long enough to hear the wall's slow 403 instead
+/// of being cut short: that answer is what tells a refusal from a slow network.
+const WALL_SUSPECTED: u32 = 3;
+/// How long that attempt waits, and a look. The wall answers within 5-10 s.
+pub(crate) const WALL_ANSWER: Duration = Duration::from_secs(12);
+/// Seconds before the next look, by how many looks were refused: for a user action, and for work
+/// nobody is watching. The last entry repeats.
+const LOOK_AGAIN_USER: [u64; 4] = [3, 5, 10, 20];
+const LOOK_AGAIN_BACKGROUND: [u64; 5] = [15, 30, 60, 120, 300];
+/// How long background work waits for the wall to come down before its request fails.
+const BACKGROUND_PATIENCE: Duration = Duration::from_secs(30);
+
+/// Google refusing this address for a while, as opposed to a share of its requests.
+struct Wall {
+    /// Reads without an answer since the last one that got one.
+    misses: u32,
+    up: bool,
+    /// One read is out looking whether YouTube answers again.
+    looking: bool,
+    /// Looks refused so far.
+    looks: usize,
+    /// When the wall went up, or the last look was refused.
+    since: Instant,
+}
+
+impl Wall {
+    fn next_look(&self, p: Priority) -> Instant {
+        let waits: &[u64] =
+            if p == Priority::Background { &LOOK_AGAIN_BACKGROUND } else { &LOOK_AGAIN_USER };
+        self.since + Duration::from_secs(waits[self.looks.min(waits.len() - 1)])
+    }
+}
+
+/// What [`Gate::pass`] says about one read.
+pub(crate) enum Pass<'a> {
+    /// The wall is down: ask, and resend as usual.
+    Clear,
+    /// The wall is up and this read looks whether it still is: one attempt.
+    Look(Look<'a>),
+    /// The wall is up: don't ask.
+    Refused,
+}
+
+/// The one read out looking. However it ends (cancelled too), the next one may go.
+pub(crate) struct Look<'a>(&'a Gate);
+
+impl Drop for Look<'_> {
+    fn drop(&mut self) {
+        self.0.wall.lock().unwrap().looking = false;
+        self.0.wall_moved.send_modify(|n| *n += 1);
+    }
 }
 
 /// Held for the span of one HTTP attempt.
@@ -213,9 +282,85 @@ impl Gate {
             spec_waiting: AtomicUsize::new(0),
             bucket: Mutex::new(Bucket { tokens: limits.background_burst, at: now }),
             cooldown: Mutex::new(Cooldown { until: now, strikes: 0 }),
+            wall: Mutex::new(Wall { misses: 0, up: false, looking: false, looks: 0, since: now }),
+            wall_moved: watch::channel(0).0,
             typical_ms: AtomicU64::new(600),
             limits,
         }
+    }
+
+    /// May this read go out? At once while YouTube answers. With the wall up, one read at a time
+    /// looks (at most every [`LOOK_AGAIN_USER`] seconds); a user action that comes meanwhile waits
+    /// for its verdict, and otherwise fails at once, so the screen can say so and show the library.
+    pub(crate) async fn pass(&self, priority: Priority) -> Pass<'_> {
+        let patience = Instant::now() + BACKGROUND_PATIENCE;
+        loop {
+            // Before the state is read, so a change right after it still wakes this.
+            let mut moved = self.wall_moved.subscribe();
+            let wake = {
+                let mut w = self.wall.lock().unwrap();
+                if !w.up {
+                    return Pass::Clear;
+                }
+                let at = w.next_look(priority);
+                if !w.looking && Instant::now() >= at {
+                    w.looking = true;
+                    return Pass::Look(Look(self));
+                }
+                match priority {
+                    Priority::Foreground if w.looking => None,
+                    Priority::Foreground | Priority::Speculative => return Pass::Refused,
+                    Priority::Background if Instant::now() >= patience => return Pass::Refused,
+                    Priority::Background if w.looking => Some(patience),
+                    Priority::Background => Some(at.min(patience)),
+                }
+            };
+            match wake {
+                None => drop(moved.changed().await),
+                Some(at) => tokio::select! {
+                    _ = moved.changed() => {}
+                    _ = tokio::time::sleep_until(at) => {}
+                },
+            }
+        }
+    }
+
+    /// Is Google refusing this address outright right now?
+    pub(crate) fn walled(&self) -> bool {
+        self.wall.lock().unwrap().up
+    }
+
+    /// A read got no answer: refused (`said_so`), or given up on for being slow, which may just be
+    /// the network, so that alone never raises the wall. `look`: it was the one out looking.
+    pub(crate) fn read_missed(&self, said_so: bool, look: bool) {
+        let mut w = self.wall.lock().unwrap();
+        w.misses = w.misses.saturating_add(1);
+        if w.up {
+            // Not the reads that were still out when it went up.
+            if look {
+                w.looks += 1;
+                w.since = Instant::now();
+            }
+        } else if said_so && w.misses >= WALL_AFTER {
+            w.up = true;
+            w.looks = 0;
+            w.since = Instant::now();
+            tracing::warn!(
+                misses = w.misses,
+                "YouTube refuses this connection: asking less until it answers"
+            );
+        }
+    }
+
+    /// A read was answered: whatever was refused before, this address is not any more.
+    pub(crate) fn read_answered(&self) {
+        let mut w = self.wall.lock().unwrap();
+        if w.up {
+            tracing::info!(looks = w.looks, "YouTube answers again");
+        }
+        w.misses = 0;
+        w.up = false;
+        w.looks = 0;
     }
 
     pub(crate) async fn acquire(&self, priority: Priority) -> Permit {
@@ -337,7 +482,9 @@ impl Gate {
             Some(Duration::from_millis(((typical as f64 * k) as u64).clamp(lo, hi)))
         };
         let last = attempt >= attempts;
+        let suspected = attempt == 2 && self.wall.lock().unwrap().misses >= WALL_SUSPECTED;
         match priority {
+            Priority::Foreground | Priority::Background if suspected && !last => Some(WALL_ANSWER),
             Priority::Foreground if last => None,
             Priority::Foreground => ms(4.0, 2_500, 10_000),
             Priority::Background if last => ms(6.0, 3_000, 15_000),
@@ -853,6 +1000,101 @@ mod tests {
         .await;
         let p = RetryPolicy::for_priority(SPEC);
         assert!(p.attempts < RetryPolicy::for_priority(FG).attempts, "a hint gives up early");
+    }
+
+    fn raise(gate: &Gate) {
+        for _ in 0..WALL_AFTER {
+            gate.read_missed(true, false);
+        }
+        assert!(gate.walled());
+    }
+
+    #[tokio::test]
+    async fn only_refusals_in_a_row_raise_the_wall() {
+        let gate = Gate::new(Limits::default());
+        for _ in 0..100 {
+            gate.read_missed(false, false);
+        }
+        assert!(!gate.walled(), "silence alone is a slow network");
+        gate.read_answered();
+        for _ in 0..50 {
+            for _ in 1..WALL_AFTER {
+                gate.read_missed(true, false);
+            }
+            gate.read_answered();
+        }
+        assert!(!gate.walled(), "a share of refusals is ridden out by resending");
+        raise(&gate);
+        gate.read_answered();
+        assert!(!gate.walled());
+    }
+
+    #[tokio::test]
+    async fn one_read_looks_and_the_others_take_its_verdict() {
+        tokio::time::pause();
+        let gate = Arc::new(Gate::new(Limits::default()));
+        raise(&gate);
+        assert!(matches!(gate.pass(FG).await, Pass::Refused));
+        assert!(matches!(gate.pass(SPEC).await, Pass::Refused));
+        tokio::time::advance(Duration::from_secs(LOOK_AGAIN_USER[0])).await;
+        let Pass::Look(look) = gate.pass(FG).await else { panic!("the first one looks") };
+        let waiting = {
+            let g = gate.clone();
+            tokio::spawn(async move { matches!(g.pass(FG).await, Pass::Refused) })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished(), "waits for the look");
+        gate.read_missed(true, true);
+        drop(look);
+        assert!(waiting.await.unwrap(), "refused with it");
+
+        // The next look comes later than the first did; answered, everyone goes.
+        tokio::time::advance(Duration::from_secs(LOOK_AGAIN_USER[0])).await;
+        assert!(matches!(gate.pass(FG).await, Pass::Refused));
+        tokio::time::advance(Duration::from_secs(LOOK_AGAIN_USER[1])).await;
+        let Pass::Look(look) = gate.pass(FG).await else { panic!() };
+        let waiting = {
+            let g = gate.clone();
+            tokio::spawn(async move { matches!(g.pass(FG).await, Pass::Clear) })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        gate.read_answered();
+        drop(look);
+        assert!(waiting.await.unwrap());
+        assert!(matches!(gate.pass(SPEC).await, Pass::Clear));
+    }
+
+    /// A look that is called off (the user typed on) leaves the way open for the next one.
+    #[tokio::test]
+    async fn a_look_that_is_called_off_hands_over() {
+        tokio::time::pause();
+        let gate = Gate::new(Limits::default());
+        raise(&gate);
+        tokio::time::advance(Duration::from_secs(LOOK_AGAIN_USER[0])).await;
+        drop(gate.pass(FG).await);
+        assert!(matches!(gate.pass(FG).await, Pass::Look(_)));
+    }
+
+    #[tokio::test]
+    async fn background_work_waits_a_while_and_looks_rarely() {
+        tokio::time::pause();
+        let gate = Gate::new(Limits::default());
+        raise(&gate);
+        let t = Instant::now();
+        let Pass::Look(look) = gate.pass(BG).await else { panic!("its turn comes") };
+        assert_eq!(t.elapsed().as_secs(), LOOK_AGAIN_BACKGROUND[0]);
+        gate.read_missed(true, true);
+        drop(look);
+        let t = Instant::now();
+        while matches!(gate.pass(BG).await, Pass::Refused) {
+            assert!(t.elapsed().as_secs() <= 60, "{:?}", t.elapsed());
+        }
+        for _ in 0..10 {
+            gate.read_missed(true, true);
+        }
+        let t = Instant::now();
+        assert!(matches!(gate.pass(BG).await, Pass::Refused), "fails rather than hang");
+        assert_eq!(t.elapsed().as_secs(), BACKGROUND_PATIENCE.as_secs());
     }
 
     #[tokio::test]

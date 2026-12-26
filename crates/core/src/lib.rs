@@ -54,6 +54,8 @@ pub mod state;
 #[cfg(test)]
 mod instant_tests; // stream: instant
 #[cfg(test)]
+mod search_load_tests;
+#[cfg(test)]
 mod shuffle_pick_tests;
 pub mod stats;
 pub mod sync; // device sync (docs/SYNC.md)

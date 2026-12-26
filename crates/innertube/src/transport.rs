@@ -14,8 +14,8 @@ use crate::blocklist::BlockList;
 use crate::clients::YouTubeClient;
 use crate::models::context::Locale;
 use crate::reliability::{
-    self, classify, current_priority, jitter_unit, Failure, Gate, Limits, Lookup, ResponseCache,
-    RetryPolicy, Stats, StatsSnapshot,
+    self, classify, current_priority, jitter_unit, Failure, Gate, Limits, Lookup, Pass,
+    ResponseCache, RetryPolicy, Stats, StatsSnapshot,
 };
 
 pub const BASE_URL: &str = "https://music.youtube.com/youtubei/v1/";
@@ -84,6 +84,10 @@ pub enum Error {
         "YouTube Music only allows custom playlist art on accounts with a verified phone number."
     )]
     CoverRefused,
+    /// Google is refusing this connection outright, so the request was not sent. See
+    /// [`crate::reliability`].
+    #[error("YouTube isn't answering right now. Try again in a few minutes.")]
+    Refusing,
     #[error("{0}")]
     Other(String),
 }
@@ -657,12 +661,31 @@ impl InnerTube {
         retry: bool,
     ) -> Result<serde_json::Value, Error> {
         let priority = current_priority();
-        let policy = RetryPolicy::for_priority(priority);
+        let mut policy = RetryPolicy::for_priority(priority);
         let mut attempt = 0;
         let mut healed = false;
+        // While Google refuses this address, reads go out one at a time to look (see `Gate::pass`).
+        // A play and a write always go out: someone asked for exactly that, and it is one request.
+        let read = retry && reliability::is_cacheable_read(path);
+        let mut look = None;
 
         loop {
             attempt += 1;
+            if read && look.is_none() {
+                match self.gate.pass(priority).await {
+                    Pass::Clear => {}
+                    Pass::Look(l) => {
+                        look = Some(l);
+                        policy.attempts = attempt;
+                    }
+                    Pass::Refused => {
+                        Stats::bump(&self.stats.held_back);
+                        return Err(Error::Refusing);
+                    }
+                }
+            } else if !read && self.gate.walled() {
+                policy.attempts = policy.attempts.min(2);
+            }
             let retry_left = retry && attempt < policy.attempts;
             // Rebuild headers on every iteration so retried requests use the updated session cookie.
             let headers = self.headers(client, set_login);
@@ -672,9 +695,12 @@ impl InnerTube {
 
             let sent = self.http.post(url).headers(headers).body(body.to_vec()).send();
             let started = tokio::time::Instant::now();
-            let deadline =
-                retry.then(|| self.gate.header_deadline(priority, attempt, policy.attempts));
-            let res = match deadline.flatten() {
+            let deadline = match &look {
+                Some(_) => Some(reliability::WALL_ANSWER),
+                None if retry => self.gate.header_deadline(priority, attempt, policy.attempts),
+                None => None,
+            };
+            let res = match deadline {
                 Some(d) => match tokio::time::timeout(d, sent).await {
                     Ok(res) => res,
                     // The bot wall's tarpit (or a stalled connection): abandon and resend.
@@ -682,8 +708,20 @@ impl InnerTube {
                         drop(permit);
                         Stats::bump(&self.stats.cut_short);
                         Stats::bump(&self.stats.throttled);
-                        Stats::bump(&self.stats.retries);
                         self.gate.throttled();
+                        if read {
+                            self.gate.read_missed(false, look.is_some());
+                        }
+                        if !retry_left {
+                            Stats::bump(&self.stats.gave_up);
+                            tracing::warn!(
+                                attempt,
+                                ?priority,
+                                "InnerTube {path}: no answer, giving up"
+                            );
+                            return Err(Error::Refusing);
+                        }
+                        Stats::bump(&self.stats.retries);
                         tracing::info!(
                             attempt,
                             ?d,
@@ -716,6 +754,9 @@ impl InnerTube {
 
             if resp.status().is_success() {
                 self.gate.succeeded(started.elapsed());
+                if read {
+                    self.gate.read_answered();
+                }
                 self.absorb_cookies(resp.headers());
                 let value = resp.json().await;
                 drop(permit);
@@ -734,8 +775,13 @@ impl InnerTube {
                 Failure::Throttled => {
                     Stats::bump(&self.stats.throttled);
                     self.gate.throttled();
+                    if read {
+                        self.gate.read_missed(true, look.is_some());
+                    }
                 }
                 Failure::Server => Stats::bump(&self.stats.server_errors),
+                // A "no" from InnerTube itself: this address got through to it.
+                Failure::Final if read => self.gate.read_answered(),
                 Failure::Final => {}
             }
             let e = resp.error_for_status().expect_err("not a success status");
@@ -1626,6 +1672,127 @@ mod tests {
         // that the slow attempt was abandoned (not answered) is what this checks.
         assert_eq!(it.reliability_stats().cut_short, 1);
         assert_eq!(it.reliability_stats().gave_up, 0);
+    }
+
+    /// Unattended reads were resent for as long as the wall kept them waiting, past their budget.
+    #[tokio::test]
+    async fn a_slow_wall_does_not_keep_unattended_reads_going_forever() {
+        let server = crate::test_server::MockServer::start(|_| {
+            std::thread::sleep(Duration::from_secs(5));
+            (403, SORRY.into())
+        });
+        let it = anonymous_against(&server);
+        let clients = crate::clients::Clients::bundled();
+        let web = clients.get(crate::clients::METADATA_CLIENT).unwrap();
+        let body = serde_json::json!({});
+        let hint = crate::speculative(it.post("search", web, &body, false));
+        let got = tokio::time::timeout(Duration::from_secs(12), hint).await;
+        assert!(matches!(got, Ok(Err(_))), "still asking after {:?}", it.reliability_stats());
+        let budget = RetryPolicy::for_priority(crate::Priority::Speculative).attempts as u64;
+        assert_eq!(it.reliability_stats().requests, budget);
+    }
+
+    /// Reports of Dec 22 to 25, 2026: once YouTube refuses an address, every read was still sent six
+    /// times over. Now a few refusals raise the wall, then one read looks and the others wait for it.
+    #[tokio::test]
+    async fn an_address_that_is_refused_stops_asking_and_starts_again_by_itself() {
+        let refusing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let r = refusing.clone();
+        let server = crate::test_server::MockServer::start(move |_| {
+            if r.load(Ordering::SeqCst) {
+                (403, SORRY.into())
+            } else {
+                (200, r#"{"ok":1}"#.into())
+            }
+        });
+        let it = anonymous_against(&server);
+        let clients = crate::clients::Clients::bundled();
+        let web = clients.get(crate::clients::METADATA_CLIENT).unwrap();
+        // A search: four reads at once. `n` makes each its own request.
+        let search = |n: u32| {
+            let it = it.clone();
+            async move {
+                let reads = (0..4).map(|i| {
+                    let it = it.clone();
+                    async move { it.post("search", web, &serde_json::json!([n, i]), false).await }
+                });
+                futures_util::future::join_all(reads).await
+            }
+        };
+        assert!(search(1).await.iter().all(Result::is_err));
+        let first = server.requests().len();
+        assert!(first < 4 * 4, "24 before: {first}");
+
+        // The next ones, right away: nothing sent, and an answer at once.
+        let t0 = std::time::Instant::now();
+        for n in 2..6 {
+            assert!(search(n).await.iter().all(|r| matches!(r, Err(Error::Refusing))));
+        }
+        assert_eq!(server.requests().len(), first);
+        assert!(t0.elapsed() < Duration::from_millis(500), "{:?}", t0.elapsed());
+
+        // Later: one read looks, the other three take its word for it.
+        tokio::time::sleep(Duration::from_millis(3_200)).await;
+        assert!(search(6).await.iter().all(Result::is_err));
+        assert_eq!(server.requests().len(), first + 1);
+
+        // A play still goes out meanwhile, and is not sent six times.
+        assert!(it.post("player", web, &serde_json::json!({}), false).await.is_err());
+        assert_eq!(server.requests().len(), first + 3);
+
+        // YouTube answers again: the look finds out, and the whole search goes through.
+        refusing.store(false, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(5_200)).await;
+        let got = search(7).await;
+        assert!(got.iter().all(Result::is_ok), "{got:?}");
+        assert!(search(8).await.iter().all(Result::is_ok));
+    }
+
+    /// InnerTube refusing one request (a JSON 403, a 404) is not Google refusing the address.
+    #[tokio::test]
+    async fn an_answer_that_says_no_still_takes_the_wall_down() {
+        let walled = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let w = walled.clone();
+        let server = crate::test_server::MockServer::start(move |_| {
+            if w.load(Ordering::SeqCst) {
+                (403, SORRY.into())
+            } else {
+                (404, "{}".into())
+            }
+        });
+        let it = anonymous_against(&server);
+        let clients = crate::clients::Clients::bundled();
+        let web = clients.get(crate::clients::METADATA_CLIENT).unwrap();
+        for n in 0..2 {
+            assert!(it.post("browse", web, &serde_json::json!([n]), false).await.is_err());
+        }
+        let refused = it.post("browse", web, &serde_json::json!([2]), false).await;
+        assert!(matches!(refused, Err(Error::Refusing)), "{refused:?}");
+        walled.store(false, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(3_200)).await;
+        for n in 3..6 {
+            let got = it.post("browse", web, &serde_json::json!([n]), false).await;
+            assert!(got.as_ref().is_err_and(Error::is_not_found), "{got:?}");
+        }
+    }
+
+    /// A slow network looks like the wall's silence, but never says "Sorry": every read still gets
+    /// its answer.
+    #[tokio::test]
+    async fn a_slow_network_is_not_taken_for_a_refusal() {
+        let server = crate::test_server::MockServer::start(|_| {
+            std::thread::sleep(Duration::from_millis(2_900));
+            (200, r#"{"ok":1}"#.into())
+        });
+        let it = anonymous_against(&server);
+        let clients = crate::clients::Clients::bundled();
+        let web = clients.get(crate::clients::METADATA_CLIENT).unwrap();
+        // The mock answers one connection at a time, so these pile up well past the usual deadline.
+        let bodies: Vec<_> = (0..3).map(|i| serde_json::json!([i])).collect();
+        let reads = bodies.iter().map(|b| it.post("search", web, b, false));
+        let got = futures_util::future::join_all(reads).await;
+        assert!(got.iter().all(Result::is_ok), "{got:?}");
+        assert_eq!(it.reliability_stats().held_back, 0);
     }
 
     /// InnerTube's own JSON 403 is an answer, not a wall: resending gets the same one.

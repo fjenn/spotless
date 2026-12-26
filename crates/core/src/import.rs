@@ -290,9 +290,10 @@ impl Halt {
     }
 }
 
-/// YouTube telling us to slow down: a 429, or the 403 it answers an anonymous search with.
+/// YouTube telling us to slow down: a 429, or the 403 it answers an anonymous search with, or so
+/// many of them that the request was not even sent.
 fn pushed_back(e: &innertube::Error) -> bool {
-    matches!(e, innertube::Error::Http(h) if matches!(h.status().map(|s| s.as_u16()), Some(429 | 403)))
+    matches!(e, innertube::Error::Refusing) || matches!(e, innertube::Error::Http(h) if matches!(h.status().map(|s| s.as_u16()), Some(429 | 403)))
 }
 
 /// What an error from YouTube means for the import. Pushback starts the cooldown.
