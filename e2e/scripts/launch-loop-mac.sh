@@ -15,13 +15,15 @@ keys() { osascript -e "tell application \"System Events\" to $1" 2>&1; }
 sw_vers -productVersion; uname -m
 rm -f "$REPORTS"/*
 for a in "$@"; do eval "bad_${a%%=*}=0"; done
-for r in $(seq "$ROUNDS"); do
+# Round 0 aborts the page process on purpose: a loop that misses that would prove nothing.
+for r in $(seq 0 "$ROUNDS"); do
   for a in "$@"; do
     name=${a%%=*}; app=${a#*=}
     bin="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
     for d in "Application Support" Caches WebKit HTTPStorages Logs Preferences; do rm -rf "$HOME/Library/$d/$ID" "$HOME/Library/$d/$ID.plist"; done
     "$bin" >"$OUT/out.txt" 2>&1 & pid=$!
     sleep 9; before=$(web)
+    [ "$r" = 0 ] && for p in $before; do kill -ABRT "$p"; done
     keys "set frontmost of (first process whose unix id is $pid) to true" >"$OUT/keys.txt"
     keys 'key code 53' >>"$OUT/keys.txt"; sleep 1; keys 'key code 53' >>"$OUT/keys.txt"; sleep 1
     keys 'keystroke "k" using command down' >>"$OUT/keys.txt"; sleep 1
@@ -34,6 +36,10 @@ for r in $(seq "$ROUNDS"); do
     n=$(ls "$REPORTS" | grep -ciE 'spotless|limusic|webkit')
     [ "$n" -gt 0 ] && why="$why crash report"
     if [ "$r" = 1 ]; then echo "keys: $(cat "$OUT/keys.txt")"; shot "$name-$r"; fi
+    if [ "$r" = 0 ]; then
+      [ -n "$why" ] || { echo "RESULT $name: the self-check failed, an aborted page went unnoticed"; exit 1; }
+      echo "self-check $name noticed:$why"; rm -f "$REPORTS"/*; why=
+    fi
     if [ -n "$why" ]; then
       eval "bad_$name=\$((bad_$name+1))"; echo "round $r $name BAD:$why"; shot "$name-bad-$r"; tail -5 "$OUT/out.txt"
       for f in "$REPORTS"/*; do [ -f "$f" ] && echo "report $f" && head -c 6000 "$f"; done; rm -f "$REPORTS"/*
