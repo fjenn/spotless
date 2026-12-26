@@ -53,9 +53,6 @@ function Why {
     Wait-Job $job -Timeout 540 | Out-Null
     Receive-Job $job | Select-Object -First 220 | ForEach-Object { Write-Host "cdb> $_" }
   }
-  return
-  foreach ($l in 'Application', 'System') { Get-WinEvent -FilterHashtable @{ LogName = $l; StartTime = (Get-Date).AddMinutes(-3) } -ErrorAction SilentlyContinue | Select-Object -First 25 | ForEach-Object { $t = "$($_.Message)" -replace '\s+', ' '; Write-Host "event $l $($_.TimeCreated.ToString('HH:mm:ss')) $($_.ProviderName) $($_.Id) $($t.Substring(0, [Math]::Min(200, $t.Length)))" } }
-  Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -gt (Get-Date).AddMinutes(-3) } | ForEach-Object { Write-Host "started $($_.CreationDate.ToString('HH:mm:ss')) $($_.Name)" }
 }
 # No button found: is the page gone, or only what UI Automation sees of it?
 function Diagnose($p) {
@@ -71,7 +68,7 @@ function Diagnose($p) {
 function Win($name) { $A::RootElement.FindFirst($Scope::Children, (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $name))) }
 function Buttons($w) { $w.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button))) }
 function PressAny($w, $name) { $e = $w.FindFirst($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $name))); if ($e) { try { $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); return $true } catch { try { $e.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select(); return $true } catch {} } }; return $false }
-function Press($w, $name) { foreach ($b in Buttons $w) { if ($b.Current.Name -eq $name) { $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); return $true } }; return $false }
+function Press($w, $name) { foreach ($b in Buttons $w) { if ($b.Current.Name -eq $name) { Write-Host "press $name at $($b.Current.BoundingRectangle)"; $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); return $true } }; return $false }
 
 $p = Start-Process $Exe -PassThru
 $main = $null
