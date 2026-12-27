@@ -1,0 +1,40 @@
+name: CI cut off songs (Mac)
+on:
+  push:
+    branches: ["ci/e2e-search-stops"]
+permissions:
+  contents: read
+jobs:
+  rust:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-core
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/encore-cache
+          key: libmpv-iina-arm64-${{ hashFiles('scripts/macos/fetch-libmpv.sh') }}
+
+      # IINA's dylibs use @rpath install names: LIBRARY_PATH for the link, DYLD_FALLBACK_LIBRARY_PATH
+      # so the test binaries find them at run time.
+      - name: libmpv
+        env:
+          ENCORE_CACHE: ${{ runner.temp }}/encore-cache
+        run: |
+          LIBDIR="$(scripts/macos/fetch-libmpv.sh --arch arm64 | tail -1)"
+          {
+            echo "LIBRARY_PATH=$LIBDIR"
+            echo "DYLD_FALLBACK_LIBRARY_PATH=$LIBDIR"
+          } >> "$GITHUB_ENV"
+
+      - name: A song from its playlist, with the libmpv the Mac app ships
+        run: |
+          cargo test --locked -p player --lib playlist_tests -- --test-threads=1
+          cargo test --locked -p encore-core --lib cut_off_tests -- --ignored
