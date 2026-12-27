@@ -4305,6 +4305,10 @@ impl AppState {
         let pos = f64::from_bits(self.latest_position.load(Ordering::SeqCst));
         self.db.set_setting("queue_position", &pos.to_string());
         self.save_listen(&mut self.listen.lock().unwrap());
+        // The other devices get the exact spot now, not with the next minute's progress.
+        if let Some(e) = crate::sync::engine() {
+            e.kick();
+        }
     }
 
     /// Credit the time since the last position tick to the play being heard (#396). mpv ticks

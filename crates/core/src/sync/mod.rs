@@ -40,10 +40,24 @@ pub const PAIRING_TRIES: u8 = 3;
 pub const LAN_PORT: u16 = 47615;
 /// Debounce after a local change before pushing it.
 const DEBOUNCE: Duration = Duration::from_millis(1000);
-/// LAN exchange and relay poll while the app is in front; relay poll in the background.
+/// LAN exchange while the app is in front.
 const LAN_POLL: Duration = Duration::from_secs(3);
-const RELAY_POLL_ACTIVE: Duration = Duration::from_secs(5);
+/// Relay poll in front while another device is in use too, by how long ago it sent something. Every
+/// poll used to be 5 s apart, and two thirds came back empty.
+const RELAY_POLL_ACTIVE: &[(Duration, Duration)] = &[
+    (Duration::from_secs(60), Duration::from_secs(5)),
+    (Duration::from_secs(5 * 60), Duration::from_secs(20)),
+];
+/// Relay poll in the first minutes in front (coming to the front already syncs at once).
+const RELAY_POLL_OPENED: (Duration, Duration) = (Duration::from_secs(5 * 60), Duration::from_secs(30));
+/// Relay poll in the background, and in front once it has been quiet for longer than that.
 const RELAY_POLL_IDLE: Duration = Duration::from_secs(60);
+/// A message counts as "in use right now" when the poll before it was at most this long ago;
+/// otherwise it may have waited in the mailbox for days.
+const RELAY_FRESH: Duration = Duration::from_secs(90);
+/// How often changes that only track playback ([`store::PLAYBACK`]) go to the relay. They are saved
+/// every few seconds while something plays; one message each used up the relay's daily writes.
+const RELAY_PLAYBACK_EVERY: Duration = Duration::from_secs(60);
 /// The keychain item the group key is sealed under.
 const KEY_SECRET: &str = "sync_group_key";
 
@@ -175,6 +189,26 @@ struct Runtime {
     changed_at: Option<Instant>,
     last_lan: Option<Instant>,
     last_relay: Option<Instant>,
+    /// The app last came to the front.
+    opened: Option<Instant>,
+    /// The relay last brought something another device had just sent.
+    last_news: Option<Instant>,
+    /// When this device last posted changes to the relay.
+    last_post: Option<Instant>,
+}
+
+impl Runtime {
+    fn relay_every(&self) -> Duration {
+        if !self.active {
+            return RELAY_POLL_IDLE;
+        }
+        let within = |t: Option<Instant>, d: Duration| t.is_some_and(|t| t.elapsed() < d);
+        RELAY_POLL_ACTIVE
+            .iter()
+            .find(|(d, _)| within(self.last_news, *d))
+            .or(Some(&RELAY_POLL_OPENED).filter(|(d, _)| within(self.opened, *d)))
+            .map_or(RELAY_POLL_IDLE, |(_, every)| *every)
+    }
 }
 
 type AppliedHook = Box<dyn Fn(&Applied) + Send + Sync>;
@@ -201,7 +235,7 @@ impl Engine {
             db,
             host,
             mailbox,
-            rt: Mutex::new(Runtime { active: true, ..Default::default() }),
+            rt: Mutex::new(Runtime { active: true, opened: Some(Instant::now()), ..Default::default() }),
             kick: tokio::sync::Notify::new(),
             on_applied: Mutex::new(None),
             server: Mutex::new(None),
@@ -497,7 +531,13 @@ impl Engine {
 
     /// The app is in front (`true`) or in the background. Polls slow down in the background.
     pub fn set_active(&self, active: bool) {
-        self.rt().active = active;
+        {
+            let mut rt = self.rt();
+            if active && !rt.active {
+                rt.opened = Some(Instant::now());
+            }
+            rt.active = active;
+        }
         if active {
             self.kick.notify_one();
         }
@@ -522,14 +562,14 @@ impl Engine {
                 Err(e) => tracing::debug!(peer = %p.id, error = %e, "sync: LAN exchange failed"),
             }
         }
+        let urgent = store::changed_beyond_playback(&self.db.conn(), group.relay_sent);
         let relay_due = {
             let rt = self.rt();
-            let every = if rt.active { RELAY_POLL_ACTIVE } else { RELAY_POLL_IDLE };
-            rt.last_relay.map_or(true, |t| t.elapsed() >= every) || rt.changed_at.is_some() || force_relay
+            rt.last_relay.map_or(true, |t| t.elapsed() >= rt.relay_every()) || (rt.changed_at.is_some() && urgent) || force_relay
         };
         let mut relay_ok = None;
         if let (Some(mb), true) = (&self.mailbox, relay_due) {
-            match relay::round(self, mb).await {
+            match relay::round(self, mb, force_relay).await {
                 Ok(()) => relay_ok = Some(true),
                 Err(e) => {
                     relay_ok = Some(false);
@@ -557,7 +597,7 @@ impl Engine {
     }
 
     /// The background loop: push a second after local changes settle, poll the LAN every few
-    /// seconds and the relay every 5 s in front (60 s behind), and run at once on [`Self::kick`].
+    /// seconds and the relay every 5 to 60 s ([`Runtime::relay_every`]), and run at once on [`Self::kick`].
     pub async fn run(self: Arc<Self>) {
         let mut last_status = Value::Null;
         loop {
@@ -576,8 +616,7 @@ impl Engine {
                 }
                 let settled = rt.changed_at.is_some_and(|t| t.elapsed() >= DEBOUNCE);
                 let lan_due = rt.active && rt.last_lan.map_or(true, |t| t.elapsed() >= LAN_POLL);
-                let every = if rt.active { RELAY_POLL_ACTIVE } else { RELAY_POLL_IDLE };
-                let relay_due = rt.last_relay.map_or(true, |t| t.elapsed() >= every);
+                let relay_due = rt.last_relay.map_or(true, |t| t.elapsed() >= rt.relay_every());
                 kicked || settled || lan_due || relay_due
             };
             if due {
@@ -636,6 +675,23 @@ impl Engine {
                 *slot = mdns::Mdns::start(self.db.clone(), &self.device_id(), port, tag, pairing);
             }
         }
+    }
+
+    /// Playback progress may go to the relay now: the last post is long enough ago.
+    pub(crate) fn playback_due(&self) -> bool {
+        self.rt().last_post.map_or(true, |t| t.elapsed() >= RELAY_PLAYBACK_EVERY)
+    }
+
+    /// The relay brought another device's message. Sent just now: poll fast, it is in use too.
+    pub(crate) fn relay_news(&self) {
+        let mut rt = self.rt();
+        if rt.last_relay.is_some_and(|t| t.elapsed() < RELAY_FRESH) {
+            rt.last_news = Some(Instant::now());
+        }
+    }
+
+    pub(crate) fn posted(&self) {
+        self.rt().last_post = Some(Instant::now());
     }
 
     pub(crate) fn mark_changed(&self) {

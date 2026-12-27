@@ -1,3 +1,10 @@
+## Spotless 1.0.9
+
+Mac, iPhone, Android, Windows and Linux:
+
+- Device sync asks the server far less often. Opening the app still syncs at once, likes and playlists still go out right away, and devices on the same Wi-Fi are as quick as before. While you use two devices on different networks at the same time, a change can take up to a minute to show up on the other one the first time, then seconds.
+- What you're listening to is sent to your other devices once a minute, and right away when you pause, instead of every few seconds.
+
 ## Spotless 1.0.8
 
 - Search on iPhone and Android: changing your search with a filter on (Songs, Artists, ...) could keep showing the previous search's results. It now always shows the new search.
