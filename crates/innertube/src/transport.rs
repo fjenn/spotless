@@ -322,9 +322,16 @@ impl InnerTube {
     /// small request (the same file the web app's service worker reads; rustypipe and yt-dlp
     /// take the version from the page config the same way).
     pub async fn fetch_web_config(&self) -> Result<WebConfig, Error> {
+        let url = SW_JS_DATA_URL.to_owned();
+        // A test's stand-in for YouTube answers this one too.
+        #[cfg(any(test, feature = "test-util"))]
+        let url = match self.base_url.read().unwrap().strip_suffix("/youtubei/v1/") {
+            Some(origin) if origin != ORIGIN => format!("{origin}/sw.js_data"),
+            _ => url,
+        };
         let text = self
             .http
-            .get(SW_JS_DATA_URL)
+            .get(url)
             .header("user-agent", WEB_UA)
             // The EU consent choice ("reject all"), as yt-dlp sends it: without one an EU IP can
             // be answered with the consent interstitial instead of the config. The app is in

@@ -139,7 +139,7 @@ rate limits 120 req/min per pair and 300 per IP (per instance). See `docs/sync-r
 
 Each device posts only its own changes (every device reads the mailbox, so nothing needs forwarding), split into
 boxes under 600 KB of plaintext, and skips posting when every peer already took them over the LAN. It reads with its
-own cursor and skips its own messages. A device whose cursor is older than the oldest message held (away more than
+own cursor, skips its own messages, and moves the cursor past one it just posted when nothing came in between. A device whose cursor is older than the oldest message held (away more than
 30 days) posts `resync`; the others answer by posting their full state once. Unpairing posts `leave`; the last
 device left deletes the mailbox.
 
@@ -147,7 +147,12 @@ device left deletes the mailbox.
 
 - A local change is noticed within 1 s (the loop compares `sync_field`'s head), pushed after 1 s of quiet
   (debounce), LAN and relay.
-- In front: LAN exchange every 3 s, relay poll every 5 s. In the background (`sync_set_active(false)`): relay every
+- What playing changes by itself (`store::PLAYBACK`: resume position, seconds heard, history) goes to the relay at most once a
+  minute, as one message with the newest value; on pause, `sync_now` and coming to the front it goes at once. The
+  LAN is not limited.
+- In front: LAN exchange every 3 s. Coming to the front syncs at once; after that the relay poll runs every
+  30 s for five minutes, then every 60 s. While another device is in use too (it sent something since the last poll, other than what playing changes)
+  it runs every 5 s for a minute after each message and every 20 s until five minutes. In the background (`sync_set_active(false)`): relay every
   60 s, no LAN polling. iOS suspends the app in the background anyway, so the phone syncs on foreground
   (`sync_set_active(true)` kicks an immediate round) and on change; the Mac, which stays running, carries the rest.
 - `sync_now` forces a full round.

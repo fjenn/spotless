@@ -485,6 +485,16 @@ const LAVF_LIVE_OPTS: &str = "";
 /// request and a warning in the log before the retry on a new connection got it.
 const LAVF_LIVE_DEMUX_OPTS: &str = "http_persistent=0";
 
+/// The same for the playlist of a recording ([`is_playlist`]). By default the demuxer drops a
+/// segment it could not open once and plays on with a hole of some seconds.
+const LAVF_PLAYLIST_DEMUX_OPTS: &str = "http_persistent=0,seg_max_retry=5";
+
+/// Is this URL one of googlevideo's HLS playlists? A broadcast's always is, and so is a song's when
+/// YouTube cuts its file off for this listener (`Orchestrator::past_the_cut`).
+pub fn is_playlist(url: &str) -> bool {
+    url.contains("/api/manifest/hls_")
+}
+
 /// Observe the properties the event loop derives everything from, and run it on its own thread.
 fn spawn_deck_events(mpv: &Arc<Mpv>, deck: usize, decks: Arc<Decks>) -> Result<(), Error> {
     let ev = EventContext::new(mpv.ctx);
@@ -685,9 +695,13 @@ impl Player {
         };
         let file_opts: Vec<&str> = file_opts.iter().copied().chain([af_opt.as_str()]).collect();
         let file_opts = file_opts.as_slice();
-        self.mpv()
-            .set_property("stream-lavf-o", if live { LAVF_LIVE_OPTS } else { LAVF_FILE_OPTS })?;
-        self.mpv().set_property("demuxer-lavf-o", if live { LAVF_LIVE_DEMUX_OPTS } else { "" })?;
+        let (stream_opts, demux_opts) = match (live, is_playlist(url)) {
+            (true, _) => (LAVF_LIVE_OPTS, LAVF_LIVE_DEMUX_OPTS),
+            (false, true) => (LAVF_LIVE_OPTS, LAVF_PLAYLIST_DEMUX_OPTS),
+            (false, false) => (LAVF_FILE_OPTS, ""),
+        };
+        self.mpv().set_property("stream-lavf-o", stream_opts)?;
+        self.mpv().set_property("demuxer-lavf-o", demux_opts)?;
         *self.decks.live_url.lock().unwrap() = live.then(|| url.to_owned());
         // A broadcast always starts at its live edge: a resume point or a host's position is a
         // track position, and as an offset into the DVR window it lands hours behind (#424).
@@ -3238,3 +3252,6 @@ mod tests {
         assert!(file > 19.0, "an ordinary file after it stayed at {file}");
     }
 }
+
+#[cfg(test)]
+mod playlist_tests;
