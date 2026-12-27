@@ -240,7 +240,12 @@ describe('Search', () => {
 		await click(box);
 		await box.setValue(SONG_Q);
 		await browser.keys('Enter');
-		await until(async () => (await browser.execute((t) => (document.querySelector('main')?.innerText ?? '').includes(t), r.songs[0].title)), { timeout: 45_000, msg: 'All results' });
+		await until(async () => (await browser.execute((t) => (document.querySelector('main')?.innerText ?? '').includes(t), r.songs[0].title)), { timeout: 45_000, msg: 'All results' }).catch(async (e) => {
+			console.log('DEBUG songs', JSON.stringify(r.songs.slice(0, 5).map((x) => x.title)));
+			console.log('DEBUG main', await browser.execute(() => location.href + ' ' + (document.querySelector('main')?.innerText ?? '').slice(0, 900)));
+			console.log('DEBUG log', sys.logText().split('\n').slice(-120).join('\n'));
+			throw e;
+		});
 		await sleep(1500);
 		await shot('search-all');
 		await search(SONG_Q);
