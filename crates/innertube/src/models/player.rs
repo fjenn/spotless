@@ -288,6 +288,30 @@ pub fn pick_hls_variant(master: &str, quality: AudioQuality) -> Option<&str> {
     lc.or_else(|| variants.iter().min_by_key(|v| v.0)).map(|v| v.2)
 }
 
+/// The sound of a recording's HLS master playlist: the URL of its audio rendition, 234 (AAC-LC,
+/// what itag 140 is as a file) or, for `Low`, 233 (HE-AAC). A dubbed video lists one per language,
+/// and `DEFAULT=YES` marks the original. `None` for a master without separate audio.
+pub fn pick_hls_audio(master: &str, quality: AudioQuality) -> Option<&str> {
+    let want = if quality == AudioQuality::Low { "233" } else { "234" };
+    master
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("#EXT-X-MEDIA:"))
+        .filter(|a| a.contains("TYPE=AUDIO"))
+        .filter_map(|a| {
+            let url = a.split_once("URI=\"")?.1.split_once('"')?.0;
+            let itag = url.contains(&format!("/itag/{want}/"));
+            url.starts_with("http").then_some(((a.contains("DEFAULT=YES"), itag), url))
+        })
+        // The first of equals, so a master that marks nothing keeps its own order.
+        .reduce(|best, x| if x.0 > best.0 { x } else { best })
+        .map(|(_, url)| url)
+}
+
+/// The last segment of an HLS media playlist.
+pub fn last_hls_segment(playlist: &str) -> Option<&str> {
+    playlist.lines().rev().map(str::trim).find(|l| l.starts_with("http"))
+}
+
 /// Pick the best audio format for the requested quality. Port of `YTPlayerUtils.findFormat`,
 /// context/03. Returns a reference into `adaptive_formats`, or into `formats` when there is no
 /// adaptive audio: a podcast added to the library by RSS feed is not hosted by YouTube, and WEB_REMIX
@@ -546,6 +570,38 @@ mod tests {
             format!("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",URI=\"https://x/a.m3u8\"\n{master}");
         assert_eq!(pick_hls_variant(&split, AudioQuality::Auto), None);
         assert_eq!(pick_hls_variant("#EXTM3U\n", AudioQuality::Auto), None);
+    }
+
+    /// A recording's master playlist, in the shape YouTube gives a direct client: the original's
+    /// two audio renditions, a dub, and variants that are the picture alone.
+    #[test]
+    fn a_recordings_master_gives_up_its_audio_rendition() {
+        let media = |itag: &str, name: &str, default: &str| {
+            format!(
+                "#EXT-X-MEDIA:URI=\"https://manifest.googlevideo.com/api/manifest/hls_playlist/id/{name}/itag/{itag}/playlist/index.m3u8\",TYPE=AUDIO,GROUP-ID=\"{itag}\",NAME=\"{name}\",DEFAULT={default},AUTOSELECT=YES"
+            )
+        };
+        let master = [
+            "#EXTM3U".to_owned(),
+            media("234", "dub", "NO"),
+            media("233", "orig", "YES"),
+            media("234", "orig", "YES"),
+            "#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"avc1,mp4a.40.2\",AUDIO=\"234\"".to_owned(),
+            "https://manifest.googlevideo.com/api/manifest/hls_playlist/itag/229/playlist/index.m3u8".to_owned(),
+        ]
+        .join("\n");
+        let pick = |q| pick_hls_audio(&master, q).unwrap();
+        for q in [AudioQuality::Auto, AudioQuality::High] {
+            assert!(pick(q).contains("/id/orig/itag/234/"), "{}", pick(q));
+        }
+        assert!(pick(AudioQuality::Low).contains("/id/orig/itag/233/"));
+        // Only the other quality there: still the sound of this song.
+        let one = media("233", "orig", "YES");
+        assert!(pick_hls_audio(&one, AudioQuality::High).unwrap().contains("/itag/233/"));
+        let live = include_str!("../../tests/fixtures/hls_master_web_remix_live.m3u8");
+        assert_eq!(pick_hls_audio(live, AudioQuality::Auto), None);
+        assert_eq!(last_hls_segment("#EXTM3U\nhttps://a/1.ts\n#EXTINF:5,\nhttps://a/2.ts\n#EXT-X-ENDLIST\n"), Some("https://a/2.ts"));
+        assert_eq!(last_hls_segment("<html>"), None);
     }
 
     /// Audio-only response (the ordinary case for a song): no video, so the view keeps the artwork.

@@ -197,10 +197,11 @@ fn chunks(ops: Vec<Op>) -> Vec<Vec<Op>> {
     out
 }
 
-/// Read the mailbox, then post this device's changes.
-pub async fn round(engine: &Arc<Engine>, mb: &Mailbox) -> Result<(), String> {
+/// Read the mailbox, then post this device's changes. `force`: also playback progress that would
+/// otherwise wait for its turn (a pause, "sync now", the app coming to the front).
+pub async fn round(engine: &Arc<Engine>, mb: &Mailbox, force: bool) -> Result<(), String> {
     pull(engine, mb).await?;
-    push(engine, mb).await
+    push(engine, mb, force).await
 }
 
 async fn pull(engine: &Arc<Engine>, mb: &Mailbox) -> Result<(), String> {
@@ -224,6 +225,10 @@ async fn pull(engine: &Arc<Engine>, mb: &Mailbox) -> Result<(), String> {
                 tracing::warn!("sync: a relay message failed to open; skipped");
                 continue;
             };
+            // A device that only plays sends something every minute: that is no reason to poll fast.
+            if msg.kind != "ops" || msg.ops.iter().any(|o| !store::PLAYBACK.contains(&o.e.as_str())) {
+                engine.relay_news();
+            }
             match msg.kind.as_str() {
                 "leave" => {
                     engine.peer_left(&item.from);
@@ -252,7 +257,13 @@ async fn pull(engine: &Arc<Engine>, mb: &Mailbox) -> Result<(), String> {
     Ok(())
 }
 
-async fn push(engine: &Arc<Engine>, mb: &Mailbox) -> Result<(), String> {
+/// Post without reading first, as when another device's message arrives in between.
+#[cfg(test)]
+pub(crate) async fn push_only(engine: &Arc<Engine>) {
+    push(engine, engine.mailbox.as_ref().unwrap(), true).await.unwrap();
+}
+
+async fn push(engine: &Arc<Engine>, mb: &Mailbox, force: bool) -> Result<(), String> {
     let me = engine.device_id();
     let (g, ops, upto) = {
         let conn = engine.db.conn();
@@ -268,9 +279,20 @@ async fn push(engine: &Arc<Engine>, mb: &Mailbox) -> Result<(), String> {
         };
         (g, ops, upto)
     };
+    // Progress alone waits; the cursor stays, so it goes out later as one message with the newest value.
+    let playback_only = !ops.is_empty() && !g.relay_full && ops.iter().all(|o| store::PLAYBACK.contains(&o.e.as_str()));
+    if playback_only && !force && !engine.playback_due() {
+        return Ok(());
+    }
+    let posting = !ops.is_empty();
     for chunk in chunks(ops) {
         let msg = Msg { kind: "ops".into(), name: super::device_name(), platform: super::platform().into(), ops: chunk };
-        post_msg(mb, &g, &me, &msg).await?;
+        let id = post_msg(mb, &g, &me, &msg).await?;
+        // The very next message after what we read is our own: no need to fetch it back.
+        let _ = engine.db.conn().execute("UPDATE sync_group SET relay_recv = ?1 WHERE id = 1 AND relay_recv = ?1 - 1", [id]);
+    }
+    if posting {
+        engine.posted();
     }
     let _ = engine.db.conn().execute(
         "UPDATE sync_group SET relay_sent = MAX(relay_sent, ?1), relay_full = 0 WHERE id = 1",

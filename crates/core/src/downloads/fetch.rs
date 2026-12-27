@@ -152,7 +152,8 @@ async fn resolve(state: &AppState, video_id: &str, fresh: bool) -> Result<Source
         // A URL the player resolved minutes ago is as good as a new one, at High only (the
         // cache holds whatever the streaming quality was).
         if quality(state) == AudioQuality::High && state.quality() != AudioQuality::Low {
-            if let Some(c) = state.db.get_stream(video_id, now + 1800) {
+            let kept = state.db.get_stream(video_id, now + 1800);
+            if let Some(c) = kept.filter(|c| !player::is_playlist(&c.url)) {
                 let headers = match c.client.as_deref() {
                     Some(k) => state.orchestrator.headers_for(k, false),
                     None => HashMap::new(),
@@ -170,6 +171,14 @@ async fn resolve(state: &AppState, video_id: &str, fresh: bool) -> Result<Source
         .map_err(job_error)?;
     if data.live {
         return Err(JobError::Failed("live broadcasts can't be downloaded".into()));
+    }
+    // YouTube cuts this listener's files off, and what is left is a playlist, not a file. Every
+    // other song is in the same place until YouTube takes us for someone else, so the queue rests.
+    if player::is_playlist(&data.stream_url) {
+        return Err(JobError::Refused {
+            sign_in: false,
+            error: crate::orchestrator::REFUSED_MESSAGE.into(),
+        });
     }
     Ok(Source {
         url: data.stream_url,

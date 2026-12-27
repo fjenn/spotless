@@ -640,6 +640,153 @@ async fn relay_carries_changes_and_recovers_from_expiry() {
 }
 
 #[tokio::test]
+async fn playback_progress_waits_for_its_turn_on_the_relay() {
+    let mem = Arc::new(Mutex::new(Memory::default()));
+    let a = device(Some(Mailbox::Memory(mem.clone())));
+    let b = device(Some(Mailbox::Memory(mem.clone())));
+    pair(&a, &b);
+    let posts = || mem.lock().unwrap().next_id;
+    let play = |secs: i64| {
+        tick();
+        sql(&a, &format!("UPDATE listens SET secs = {secs}"));
+        a.mark_changed();
+        a.rt().last_relay = None; // the poll is due, as it is every 5 s in front
+    };
+    sql(&a, "INSERT INTO listens(video_id, played_at, secs) VALUES('v', 1000, 10)");
+    a.sync_round(true).await;
+    let start = posts();
+
+    // Saved again and again within the minute: nothing goes out, and it stays queued.
+    for secs in [20, 30, 40] {
+        play(secs);
+        a.sync_round(false).await;
+    }
+    assert_eq!(posts(), start, "progress alone waits");
+    assert!(a.status()["pending"].as_i64().unwrap() > 0);
+
+    // A real change goes at once and takes the progress along.
+    like(&a, "x");
+    a.mark_changed();
+    a.sync_round(false).await;
+    assert_eq!(posts(), start + 1);
+    b.sync_round(true).await;
+    assert_eq!(liked(&b), vec!["x"]);
+    assert_eq!(one::<i64>(&b, "SELECT secs FROM listens"), Some(40));
+
+    // A pause forces it.
+    play(50);
+    a.sync_round(true).await;
+    assert_eq!(posts(), start + 2);
+
+    // So does a minute passing.
+    play(60);
+    a.rt().last_post = Instant::now().checked_sub(RELAY_PLAYBACK_EVERY);
+    a.sync_round(false).await;
+    assert_eq!(posts(), start + 3);
+    b.sync_round(true).await;
+    assert_eq!(one::<i64>(&b, "SELECT secs FROM listens"), Some(60));
+}
+
+#[tokio::test]
+async fn relay_polls_slow_down_while_nothing_arrives() {
+    let mem = Arc::new(Mutex::new(Memory::default()));
+    let a = device(Some(Mailbox::Memory(mem.clone())));
+    let b = device(Some(Mailbox::Memory(mem.clone())));
+    pair(&a, &b);
+    a.sync_round(true).await;
+    b.sync_round(true).await;
+    a.sync_round(true).await;
+    let ago = |secs: u64| Instant::now().checked_sub(Duration::from_secs(secs));
+    let every = |e: &Arc<Engine>| e.rt().relay_every().as_secs();
+    let quiet = |e: &Arc<Engine>, opened: u64, news: Option<u64>| {
+        let mut rt = e.rt();
+        rt.opened = ago(opened);
+        rt.last_news = news.and_then(ago);
+        rt.relay_every().as_secs()
+    };
+    // Nobody else around: 30 s after opening, then 60 s. Another device in use: 5 s, then 20 s.
+    assert_eq!([0, 299, 301, 3600].map(|o| quiet(&a, o, None)), [30, 30, 60, 60]);
+    assert_eq!([0, 59, 61, 299, 301].map(|n| quiet(&a, 3600, Some(n))), [5, 5, 20, 20, 60]);
+
+    // Its own changes don't count.
+    quiet(&a, 3600, None);
+    like(&a, "x");
+    a.sync_round(true).await;
+    a.sync_round(true).await;
+    assert_eq!(every(&a), 60);
+    // Nor does a message that waited while this device was away, though it arrives all the same.
+    like(&b, "y");
+    b.sync_round(true).await;
+    a.rt().last_relay = ago(3600);
+    a.sync_round(true).await;
+    assert_eq!(liked(&a).len(), 2);
+    assert_eq!(every(&a), 60);
+    // One that was just sent does.
+    like(&b, "z");
+    b.sync_round(true).await;
+    a.sync_round(true).await;
+    assert_eq!(liked(&a).len(), 3);
+    assert_eq!(every(&a), 5);
+
+    // Another device that is only playing doesn't: its progress arrives, the polls stay slow.
+    quiet(&a, 3600, None);
+    sql(&b, "INSERT INTO listens(video_id, played_at, secs) VALUES('v', 1000, 10)");
+    b.sync_round(true).await;
+    a.sync_round(true).await;
+    assert_eq!(one::<i64>(&a, "SELECT secs FROM listens"), Some(10));
+    assert_eq!(every(&a), 60);
+
+    // Background is always 60 s; only really coming back counts as opening.
+    a.set_active(false);
+    assert_eq!(every(&a), 60);
+    quiet(&a, 3600, None);
+    a.set_active(true);
+    assert_eq!(every(&a), 30);
+    quiet(&a, 3600, None);
+    a.set_active(true);
+    assert_eq!(every(&a), 60);
+}
+
+#[test]
+fn playback_names_synced_tables() {
+    for t in store::PLAYBACK {
+        assert!(store::SPECS.iter().any(|s| s.table == *t), "{t}");
+    }
+}
+
+#[tokio::test]
+async fn own_relay_messages_are_not_read_back_and_none_is_skipped() {
+    let mem = Arc::new(Mutex::new(Memory::default()));
+    let a = device(Some(Mailbox::Memory(mem.clone())));
+    let b = device(Some(Mailbox::Memory(mem.clone())));
+    pair(&a, &b);
+    a.sync_round(true).await;
+    b.sync_round(true).await;
+    a.sync_round(true).await;
+    let newest = || mem.lock().unwrap().next_id;
+    like(&a, "x");
+    a.sync_round(true).await;
+    assert_eq!(a.group().unwrap().relay_recv, newest(), "the cursor is past its own message");
+
+    // B's message landed between A's read and A's post: A's cursor stays before it.
+    like(&b, "y");
+    b.sync_round(true).await;
+    let before = a.group().unwrap().relay_recv;
+    like(&a, "z");
+    super::relay::push_only(&a).await;
+    assert_eq!(a.group().unwrap().relay_recv, before);
+    a.sync_round(true).await;
+    b.sync_round(true).await;
+    let sorted = |e: &Arc<Engine>| {
+        let mut l = liked(e);
+        l.sort();
+        l
+    };
+    assert_eq!(sorted(&a), vec!["x", "y", "z"]);
+    assert_eq!(sorted(&b), vec!["x", "y", "z"]);
+}
+
+#[tokio::test]
 async fn relay_tampering_is_ignored() {
     let mem = Arc::new(Mutex::new(Memory::default()));
     let a = device(Some(Mailbox::Memory(mem.clone())));
@@ -674,4 +821,47 @@ fn triggers_cover_every_synced_table() {
             .unwrap();
         assert!(n >= 2, "{} has no capture triggers", spec.table);
     }
+}
+
+/// Two devices over the real mailbox, nothing in common but the network:
+/// `cargo test -p encore-core --lib sync::tests::live_relay -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore = "talks to opena.tech"]
+async fn live_relay_carries_changes_both_ways() {
+    let a = device(Some(Mailbox::http(super::relay::default_base())));
+    let b = device(Some(Mailbox::http(super::relay::default_base())));
+    pair(&a, &b);
+    let sorted = |e: &Arc<Engine>| {
+        let mut l = liked(e);
+        l.sort();
+        l
+    };
+    let ok = |e: &Arc<Engine>| assert_eq!(e.status()["lastError"], Value::Null);
+    let mut want = vec![];
+    for n in 0..4 {
+        for (from, to) in [(&a, &b), (&b, &a)] {
+            let id = format!("live{n}{}", if Arc::ptr_eq(from, &a) { "a" } else { "b" });
+            tick();
+            like(from, &id);
+            want.push(id);
+            want.sort();
+            from.sync_round(true).await;
+            to.sync_round(true).await;
+            ok(from);
+            ok(to);
+            assert_eq!(sorted(to), want);
+        }
+    }
+    assert_eq!(sorted(&a), sorted(&b));
+    // Away for a while, then back: everything it missed arrives in one go.
+    for n in 0..5 {
+        tick();
+        like(&a, &format!("away{n}"));
+        a.sync_round(true).await;
+    }
+    b.sync_round(true).await;
+    assert_eq!(sorted(&b), sorted(&a));
+    println!("cursors {} {}, {} songs on both", a.group().unwrap().relay_recv, b.group().unwrap().relay_recv, liked(&b).len());
+    let g = a.group().unwrap();
+    a.mailbox.as_ref().unwrap().delete(&g).await.unwrap();
 }
