@@ -13,7 +13,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use innertube::{
-    find_format, find_video_format, pick_hls_variant, rustypipe_fallback, AudioQuality, Clients,
+    find_format, find_video_format, last_hls_segment, pick_hls_audio, pick_hls_variant,
+    rustypipe_fallback, AudioQuality, Clients,
     Format, InnerTube, Live, PlayerResponse, StreamingData, YouTubeClient, MAIN_CLIENT,
     STREAM_FALLBACK_ORDER, UPLOAD_FALLBACK_ORDER,
 };
@@ -732,6 +733,29 @@ impl Orchestrator {
 
             if needs_n {
                 self.self_heal();
+                continue;
+            }
+            // A direct client's URL needs nothing from us, so a refused tail is YouTube cutting
+            // this listener's files off.
+            let anonymous = client.filter(|c| !c.login_supported && !c.use_web_po_tokens);
+            if let Some(c) = anonymous.filter(|_| valid.is_err_and(|e| e == "HTTP 403")) {
+                match self.past_the_cut(c, video_id, quality, &resp, format).await {
+                    Some((format, url, expires)) => {
+                        let ping = main_ping.clone().or_else(|| playback_ping(&resp, &key));
+                        return Ok(self.build(
+                            video_id,
+                            Some(&format),
+                            url,
+                            expires,
+                            &key,
+                            audio_config_loudness,
+                            &main_resp,
+                            ping,
+                            headers,
+                        ));
+                    }
+                    None => notes.push(format!("{key}: no way past the cut")),
+                }
             }
         }
 
@@ -834,7 +858,66 @@ impl Orchestrator {
         }
     }
 
-    /// The anonymous clients were bot-checked: fetch them a fresh anonymous visitorData (one
+    /// `resp`'s file stops early: googlevideo serves its first mebibyte and answers 403 past it.
+    /// Since autumn 2026 YouTube does that to some 10-20 % of anonymous visitors of the direct
+    /// client, on any network, and it goes by the visitorData: the same one is always cut off and
+    /// another one usually is not (OpenTubeX #4325, NewPipe #13824). The phones have no other
+    /// client that streams, and on the desktop these are the songs whose WEB_REMIX file is capped
+    /// as well, so such a listener could play next to nothing ("it just loads and loads, then it
+    /// stops", report of Dec 27, 2026).
+    ///
+    /// So ask once more as someone else, which cures the rest of the session too. While that is
+    /// rationed or came out the same, play the song from the HLS playlist of the same answer: it
+    /// is not cut off (ytm-rs #90, measured there).
+    async fn past_the_cut(
+        &self,
+        client: &YouTubeClient,
+        video_id: &str,
+        quality: AudioQuality,
+        resp: &PlayerResponse,
+        format: &Format,
+    ) -> Option<(Format, String, i64)> {
+        let headers = stream_headers(Some(client.user_agent.clone()), None, false);
+        let mut again = None;
+        if self.refresh_anon_visitor().await {
+            again = self
+                .it
+                .player(client, video_id, None, None, None)
+                .await
+                .ok()
+                .filter(|r| r.playability_status.is_ok());
+            if let Some(streaming) = again.as_ref().and_then(|r| r.streaming_data.as_ref()) {
+                if let Some((f, url)) =
+                    find_format(streaming, quality).and_then(|f| Some((f, f.direct_url()?)))
+                {
+                    if self.validate_stream(url, &headers, content_length(f)).await.is_ok() {
+                        tracing::info!(video_id, "cut off as one visitor, not as another");
+                        return Some((f.clone(), url.to_owned(), streaming.expires_in_seconds?));
+                    }
+                }
+            }
+        }
+        let streaming = again.as_ref().unwrap_or(resp).streaming_data.as_ref()?;
+        let master = self.fetch_manifest(streaming.hls_manifest_url.as_deref()?, &headers).await?;
+        let url = pick_hls_audio(&master, quality)?;
+        // The end of the song again, as for a file.
+        let playlist = self.fetch_manifest(url, &headers).await?;
+        let end = crate::http::client()
+            .get(last_hls_segment(&playlist)?)
+            .header("User-Agent", &client.user_agent)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await;
+        if !end.is_ok_and(|r| r.status().is_success()) {
+            return None;
+        }
+        tracing::info!(video_id, "file cut off, playing its HLS playlist");
+        // The same sound as the AAC file, so that is what this reports as playing.
+        let aac = streaming.adaptive_formats.iter().find(|f| f.itag == 140).unwrap_or(format);
+        Some((aac.clone(), url.to_owned(), streaming.expires_in_seconds?))
+    }
+
+    /// The anonymous clients were bot-checked, or their files cut off: fetch them a fresh anonymous visitorData (one
     /// `sw.js_data` GET, at most once per [`VISITOR_REFRESH_EVERY`]). `true` when the caller
     /// should ask again with it.
     async fn refresh_anon_visitor(&self) -> bool {
@@ -843,12 +926,12 @@ impl Orchestrator {
         }
         match self.it.fetch_visitor_data().await {
             Ok(vd) => {
-                tracing::warn!("anonymous client bot-checked: retrying with a fresh visitorData");
+                tracing::warn!("anonymous client turned away: retrying with a fresh visitorData");
                 self.it.set_anon_visitor_data(Some(vd));
                 true
             }
             Err(e) => {
-                tracing::warn!(error = %e, "anonymous client bot-checked; no fresh visitorData");
+                tracing::warn!(error = %e, "anonymous client turned away; no fresh visitorData");
                 false
             }
         }
@@ -1484,3 +1567,6 @@ mod tests {
 
 #[cfg(test)]
 mod refused_rules;
+
+#[cfg(test)]
+mod cut_off_tests;

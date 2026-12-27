@@ -190,7 +190,7 @@ fn c6_only_an_upload_stream_is_handed_the_cookie() {
 // ── The whole resolve, against a local stand-in ─────────────────────────────────────────────
 
 /// Every address that is not 127.0.0.1 goes to a proxy that writes it down and refuses it.
-fn offline() -> &'static std::sync::Mutex<Vec<String>> {
+pub(super) fn offline() -> &'static std::sync::Mutex<Vec<String>> {
     static PROXY: OnceLock<std::sync::Mutex<Vec<String>>> = OnceLock::new();
     static STARTED: OnceLock<()> = OnceLock::new();
     let log = PROXY.get_or_init(Default::default);
