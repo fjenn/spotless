@@ -50,7 +50,7 @@ pub use models::metadata::{
     AccountIdentity, AccountInfo, NextResult, Rating, SearchResult, Segment, SongItem,
 };
 pub use models::player::{
-    find_format, find_video_format, pick_hls_variant, AudioQuality, Format, Live, PlaybackTracking,
+    find_format, find_video_format, last_hls_segment, pick_hls_audio, pick_hls_variant, AudioQuality, Format, Live, PlaybackTracking,
     PlayerResponse, StreamingData,
 };
 pub use search::SearchFilter; // stream: search2
