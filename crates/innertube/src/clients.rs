@@ -103,7 +103,15 @@ pub const MAIN_CLIENT: &str = "WEB_REMIX";
 /// of the chain was refused at once and only signing in fixed it. It is a cipher + PoToken client
 /// like WEB_REMIX, so it sits behind VISIONOS, which needs neither and costs one round trip.
 /// Verified 2026-09-22: `/player` OK, deciphered URL 200 on HEAD and 206 on the last 256 bytes.
-pub const STREAM_FALLBACK_ORDER: [&str; 2] = ["VISIONOS", "TVHTML5_SIMPLY"];
+///
+/// **IOS_PRODUCER added 2026-12-28** (yt-dlp has it since 2026-11-19): the second client that needs
+/// neither cipher nor PoToken, so a phone isn't down to VISIONOS alone. AAC only (itag 139/140).
+/// Verified: whole file 206, with the visitorData VISIONOS 0.1 answered HTTP 400.
+///
+/// **VISIONOS went 0.1 -> 1.02 the same day** (yt-dlp's identity). To some visitorData (2 of 9
+/// fresh ones) 0.1 answers HTTP 400 "Precondition check failed" for every video, every time. The
+/// visitorData is kept per install, so a restart didn't help. 1.02 plays with both of those.
+pub const STREAM_FALLBACK_ORDER: [&str; 3] = ["VISIONOS", "IOS_PRODUCER", "TVHTML5_SIMPLY"];
 
 /// The fallback order for one of the user's own uploads (issue #71). YouTube only streams a
 /// privately-owned track to an authenticated client, so every anonymous client in
@@ -160,6 +168,23 @@ mod tests {
         assert!(c.use_signature_timestamp, "no STS means UNPLAYABLE on every video");
         assert!(c.use_web_po_tokens, "no PoToken means UNPLAYABLE on every video");
         assert!(!c.login_supported, "it is the anonymous leg: sending the cookie is not its job");
+    }
+
+    /// VISIONOS 0.1 answers HTTP 400 to some installs' visitorData for every song.
+    #[test]
+    fn visionos_is_not_the_version_that_refuses_some_installs() {
+        let c = Clients::bundled();
+        assert_ne!(c.get("VISIONOS").unwrap().client_version, "0.1");
+    }
+
+    /// The phones have no PoToken and may have no cipher: two clients there must need neither.
+    #[test]
+    fn two_clients_need_no_potoken_and_no_cipher() {
+        let c = Clients::bundled();
+        let direct = STREAM_FALLBACK_ORDER.iter().filter_map(|k| c.get(k)).filter(|c| {
+            !c.use_web_po_tokens && !c.use_signature_timestamp && !c.login_supported
+        });
+        assert!(direct.count() >= 2);
     }
 
     /// IOS only serves bounded-Range requests, which mpv never makes — it must never be a

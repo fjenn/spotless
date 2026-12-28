@@ -1,3 +1,20 @@
+## Spotless 1.0.10
+
+Mac, iPhone, Android, Windows and Linux:
+
+- Many songs that wouldn't play without a VPN now do. YouTube can refuse a home connection's newer (IPv6) address while the older one (IPv4) works fine: Spotless now changes over by itself, for songs, downloads and search (#19). Songs that stopped or were skipped because YouTube handed out a broken link are asked for again, and there is one more way to get a song when YouTube refuses the first.
+- Search: when YouTube doesn't answer, an open search tries again after a minute at most (it could be five), and searching again always starts at once.
+
+iPhone and Android:
+
+- Downloaded songs keep their cover on a connection that doesn't answer, and right after opening the app (#8).
+
+Mac, Windows and Linux:
+
+- A long playlist with Enhance on no longer goes blank further down.
+- An album or playlist about as tall as the window no longer shakes while its scroll bar comes and goes, and a very long title fits a small window (#6).
+- Windows: closing the YouTube sign-in window no longer takes Spotless with it.
+
 ## Spotless 1.0.9
 
 Mac, iPhone, Android, Windows and Linux:

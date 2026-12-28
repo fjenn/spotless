@@ -20,6 +20,7 @@ pub mod podcasts;
 // ── stream: reliability ──
 pub mod reliability;
 // ── end stream: reliability ──
+pub mod road;
 pub mod rustypipe_fallback;
 // ── stream: search2 ──
 pub mod search;
@@ -51,7 +52,7 @@ pub use models::metadata::{
 };
 pub use models::player::{
     find_format, find_video_format, last_hls_segment, pick_hls_audio, pick_hls_variant, AudioQuality, Format, Live, PlaybackTracking,
-    PlayerResponse, StreamingData,
+    PlayerResponse, StreamingData, VideoDetails,
 };
 pub use search::SearchFilter; // stream: search2
 pub use rustypipe_fallback::{FallbackError, StreamCandidate};

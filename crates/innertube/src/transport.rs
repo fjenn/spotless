@@ -17,6 +17,7 @@ use crate::reliability::{
     self, classify, current_priority, jitter_unit, Failure, Gate, Limits, Lookup, Pass,
     ResponseCache, RetryPolicy, Stats, StatsSnapshot,
 };
+use crate::road::Road;
 
 pub const BASE_URL: &str = "https://music.youtube.com/youtubei/v1/";
 pub const ORIGIN: &str = "https://music.youtube.com";
@@ -93,9 +94,17 @@ pub enum Error {
 }
 
 impl Error {
+    /// The HTTP status YouTube answered with, when that is what failed.
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Error::Http(e) => e.status().map(|s| s.as_u16()),
+            _ => None,
+        }
+    }
+
     /// YouTube answered 404: for a request about one comment, the comment is gone.
     pub fn is_not_found(&self) -> bool {
-        matches!(self, Error::Http(e) if e.status().is_some_and(|s| s.as_u16() == 404))
+        self.status() == Some(404)
     }
 }
 
@@ -191,6 +200,9 @@ struct HealState {
 #[derive(Clone)]
 pub struct InnerTube {
     http: reqwest::Client,
+    /// The same client over IPv4 only, and which of the two is in use. See [`crate::road`].
+    http_ipv4: reqwest::Client,
+    road: Arc<Road>,
     session: Arc<RwLock<Session>>,
     /// "Hide music videos" (off by default): drop non-ATV rows from the surfaces YouTube
     /// generates. Shared like `session` so a settings toggle reaches every clone, and an atomic
@@ -242,23 +254,29 @@ pub struct InnerTube {
 
 impl InnerTube {
     pub fn new(session: Session, proxy: Option<&str>) -> Result<Self, Error> {
-        let mut builder = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(30))
-            .timeout(Duration::from_secs(60))
-            // Short: a phone suspends the app and the server drops its sockets, and a reused dead
-            // one stalls the first request back (search spinning after the app returns).
-            .pool_idle_timeout(Duration::from_secs(30))
-            .pool_max_idle_per_host(10);
-        if let Some(p) = proxy {
-            builder = builder.proxy(reqwest::Proxy::all(p)?);
-        }
-        // Tests talk to a server on localhost: a system proxy must not get in the way.
-        #[cfg(test)]
-        {
-            builder = builder.no_proxy();
-        }
+        let proxy = proxy.map(reqwest::Proxy::all).transpose()?;
+        let builder = || {
+            let mut builder = reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(30))
+                .timeout(Duration::from_secs(60))
+                // Short: a phone suspends the app and the server drops its sockets, and a reused
+                // dead one stalls the first request back (search spinning after the app returns).
+                .pool_idle_timeout(Duration::from_secs(30))
+                .pool_max_idle_per_host(10);
+            if let Some(p) = &proxy {
+                builder = builder.proxy(p.clone());
+            }
+            // Tests talk to a server on localhost: a system proxy must not get in the way.
+            #[cfg(test)]
+            {
+                builder = builder.no_proxy();
+            }
+            builder
+        };
         Ok(InnerTube {
-            http: builder.build()?,
+            http: builder().build()?,
+            http_ipv4: crate::road::ipv4_only(builder()).build()?,
+            road: Arc::default(),
             session: Arc::new(RwLock::new(session)),
             hide_videos: Arc::new(AtomicBool::new(false)),
             blocked: Arc::new(RwLock::new(BlockList::default())),
@@ -272,6 +290,41 @@ impl InnerTube {
             versions: Arc::new(RwLock::new(HashMap::new())),
             anon_visitor: Arc::new(RwLock::new(None)),
         })
+    }
+
+    fn client_over(&self, ipv4: bool) -> &reqwest::Client {
+        if ipv4 {
+            &self.http_ipv4
+        } else {
+            &self.http
+        }
+    }
+
+    /// A handle that asks over whichever address connects first, whatever [`crate::road`] says.
+    /// For a live playlist, whose pieces mpv fetches by itself.
+    pub fn over_any_address(&self) -> Self {
+        InnerTube { road: Arc::default(), ..self.clone() }
+    }
+
+    /// Whether requests go out over IPv4 only.
+    pub fn sent_as_ipv4(&self) -> bool {
+        self.road.ipv4()
+    }
+
+    /// Who `client`'s next anonymous request goes out as: over IPv4 only or not, and its
+    /// visitorData.
+    pub fn sent_as(&self, client: &YouTubeClient) -> (bool, Option<String>) {
+        (self.road.ipv4(), self.visitor_for(client, &self.session.read().unwrap()))
+    }
+
+    /// YouTube refused a request sent over IPv4 only or not ([`sent_as`](Self::sent_as)). `true`
+    /// when the next one leaves by the device's other address.
+    pub fn address_refused(&self, ipv4: bool) -> bool {
+        let changed = self.road.refused(ipv4);
+        if changed {
+            tracing::warn!(was_ipv4 = ipv4, "YouTube refused this address, asking from the other");
+        }
+        changed
     }
 
     // ── stream: reliability ──
@@ -322,15 +375,10 @@ impl InnerTube {
     /// small request (the same file the web app's service worker reads; rustypipe and yt-dlp
     /// take the version from the page config the same way).
     pub async fn fetch_web_config(&self) -> Result<WebConfig, Error> {
-        let url = SW_JS_DATA_URL.to_owned();
-        // A test's stand-in for YouTube answers this one too.
-        #[cfg(any(test, feature = "test-util"))]
-        let url = match self.base_url.read().unwrap().strip_suffix("/youtubei/v1/") {
-            Some(origin) if origin != ORIGIN => format!("{origin}/sw.js_data"),
-            _ => url,
-        };
+        // Beside the API: `SW_JS_DATA_URL`, or a test server's own.
+        let url = self.base_url.read().unwrap().replace("youtubei/v1/", "sw.js_data");
         let text = self
-            .http
+            .client_over(self.road.ipv4())
             .get(url)
             .header("user-agent", WEB_UA)
             // The EU consent choice ("reject all"), as yt-dlp sends it: without one an EU IP can
@@ -446,6 +494,11 @@ impl InnerTube {
     /// that never carries the account. The session's stays as it is for every other client.
     pub fn set_anon_visitor_data(&self, vd: Option<String>) {
         *self.anon_visitor.write().unwrap() = vd;
+    }
+
+    /// What [`set_anon_visitor_data`](Self::set_anon_visitor_data) set.
+    pub fn anon_visitor_data(&self) -> Option<String> {
+        self.anon_visitor.read().unwrap().clone()
     }
 
     /// The visitorData `client` sends: the anonymous one for a client that never logs in, when
@@ -700,7 +753,8 @@ impl InnerTube {
             let permit = self.gate.acquire(priority).await;
             Stats::bump(&self.stats.requests);
 
-            let sent = self.http.post(url).headers(headers).body(body.to_vec()).send();
+            let ipv4 = self.road.ipv4();
+            let sent = self.client_over(ipv4).post(url).headers(headers).body(body.to_vec()).send();
             let started = tokio::time::Instant::now();
             let deadline = match &look {
                 Some(_) => Some(reliability::WALL_ANSWER),
@@ -716,7 +770,10 @@ impl InnerTube {
                         Stats::bump(&self.stats.cut_short);
                         Stats::bump(&self.stats.throttled);
                         self.gate.throttled();
-                        if read {
+                        // The resend goes out from the other address, if there is one.
+                        self.road.silent(ipv4);
+                        let moved = self.address_refused(ipv4);
+                        if read && (look.is_some() || !moved) {
                             self.gate.read_missed(false, look.is_some());
                         }
                         if !retry_left {
@@ -741,6 +798,11 @@ impl InnerTube {
                 },
                 None => sent.await,
             };
+            match &res {
+                Ok(resp) => self.road.answered(ipv4, resp.remote_addr()),
+                Err(e) if e.is_timeout() || e.is_connect() => self.road.silent(ipv4),
+                Err(_) => {}
+            }
             let resp = match res {
                 Ok(resp) => resp,
                 // Retry on connect/timeout (transient), matching Metrolist's IOException filter.
@@ -782,7 +844,10 @@ impl InnerTube {
                 Failure::Throttled => {
                     Stats::bump(&self.stats.throttled);
                     self.gate.throttled();
-                    if read {
+                    // The wall is about the address: the resend goes out from the other one, and
+                    // only when there is none left does it count as Google refusing this device.
+                    let moved = self.address_refused(ipv4);
+                    if read && (look.is_some() || !moved) {
                         self.gate.read_missed(true, look.is_some());
                     }
                 }
@@ -943,7 +1008,8 @@ impl InnerTube {
     ) -> Result<(), Error> {
         let url = build_playback_url(base_url, &client.client_name, cpn, playlist_id);
         let headers = self.headers(client, true);
-        let resp = self.http.get(&url).headers(headers).send().await?.error_for_status()?;
+        let http = self.client_over(self.road.ipv4());
+        let resp = http.get(&url).headers(headers).send().await?.error_for_status()?;
         self.absorb_cookies(resp.headers());
         Ok(())
     }
@@ -1175,6 +1241,7 @@ mod tests {
         let blob = r#")]}'
 [["wrs","x",["junk","CgtABCDEFG1234567%3D%3D","more"]],null]"#;
         assert_eq!(parse_visitor_data(blob).unwrap(), "CgtABCDEFG1234567%3D%3D");
+        assert_eq!(BASE_URL.replace("youtubei/v1/", "sw.js_data"), SW_JS_DATA_URL);
     }
 
     #[test]
@@ -1243,6 +1310,35 @@ mod tests {
 
         it.set_cookie(Some("SAPISID=secret".into()));
         assert_eq!(it.context_for(web).user.on_behalf_of_user.as_deref(), Some("abc123"));
+    }
+
+    /// YouTube's wall on this device's IPv6 address: the same search answers over IPv4, by itself,
+    /// and the next one doesn't go to the refused address at all.
+    #[tokio::test]
+    async fn a_walled_ipv6_address_is_left_for_ipv4() {
+        use crate::test_server::MockServer;
+        let v4 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = v4.local_addr().unwrap().port();
+        let Ok(v6) = std::net::TcpListener::bind(("::1", port)) else { return };
+        // `localhost` is both addresses on a Mac; where it is only one there is nothing to test.
+        let mut names = tokio::net::lookup_host(("localhost", 0)).await.unwrap();
+        if !names.any(|a| a.is_ipv6()) {
+            return;
+        }
+        let over_v4 = MockServer::on(v4, |_| (200, "{\"ok\":true}".into()));
+        let over_v6 = MockServer::on(v6, |_| (403, "<html>Sorry...</html>".into()));
+        let it = InnerTube::new(Session::default(), None).unwrap();
+        it.set_base_url(&format!("http://localhost:{port}/youtubei/v1/"));
+        let clients = crate::clients::Clients::bundled();
+        let web = clients.get(crate::clients::METADATA_CLIENT).unwrap();
+        for q in ["one", "two"] {
+            let got = it.search_page_json(web, q, crate::SearchFilter::Songs, None).await.unwrap();
+            assert_eq!(got["ok"], true, "{q}");
+        }
+        assert_eq!(over_v6.requests().len(), 1, "refused once, then left alone");
+        assert_eq!(over_v4.requests().len(), 2);
+        // What mpv will fetch by itself is still asked for over any address.
+        assert!(it.sent_as_ipv4() && !it.over_any_address().sent_as_ipv4());
     }
 
     /// The anonymous visitorData reaches the clients that never log in, body and header, and

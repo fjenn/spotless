@@ -20,6 +20,8 @@
 	import { showHref } from '$lib/kit/actions';
 	import { getCached, putCached } from '$lib/pagecache';
 	import { libraryOnly, overview } from '$lib/discover/overview'; // stream: search-dropdown — shared with the top bar
+	import { FIRST_WAIT, nextWait } from '$lib/searchwait';
+	import { searchAgain } from '$lib/shell/search.svelte';
 	import { playback } from '$lib/player.svelte';
 	import ExploreCard from '$lib/discover/ExploreCard.svelte';
 	import { cardSubtitle } from '$lib/discover/format'; // parity3
@@ -79,6 +81,7 @@
 
 	let seq = 0;
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	let againTimer: ReturnType<typeof setTimeout> | undefined;
 	$effect(() => {
 		const query = q;
 		clearTimeout(timer);
@@ -96,17 +99,34 @@
 		// The top bar already waits 250ms for typing to settle before it navigates here, so a second
 		// wait only added a quarter second to every search (stream: perf). `seq` drops a stale answer.
 		timer = setTimeout(() => run(query, !!hit), 0);
-		return () => clearTimeout(timer);
+		return () => {
+			clearTimeout(timer);
+			clearTimeout(againTimer);
+		};
+	});
+	// Searched again while it waits (Enter on the same words): now, and from the first wait again.
+	$effect(() => {
+		if (!searchAgain.seq) return;
+		untrack(() => {
+			if (error || (ov && libraryOnly(ov))) {
+				clearTimeout(againTimer);
+				loading = !ov;
+				error = null;
+				void run(q, !!ov);
+			}
+			if (chip && chip.key === `${q}|${filter}` && outOfReach(chip)) askChipAgain(chip.key, 0);
+		});
 	});
 
 	/** Only the library answered: keep asking, and show YouTube's answer once it is there. */
 	function askAgain(query: string, my: number, wait: number) {
-		setTimeout(async () => {
+		clearTimeout(againTimer); // its own: a new query's first request may already be in `timer`
+		againTimer = setTimeout(async () => {
 			if (my !== seq || query !== q) return;
 			const o = await overview(query).catch(() => null);
 			if (my !== seq || query !== q) return;
 			if (o && !libraryOnly(o)) run(query, true);
-			else askAgain(query, my, Math.min(wait * 2, 300_000));
+			else askAgain(query, my, nextWait(wait));
 		}, wait);
 	}
 
@@ -124,7 +144,7 @@
 			const marked = await markSkips(o.songs);
 			if (my !== seq) return;
 			ov = { ...o, songs: marked };
-			if (libraryOnly(o)) askAgain(query, my, 5_000);
+			if (libraryOnly(o)) askAgain(query, my, FIRST_WAIT);
 			else putCached(`search:v3:${query}`, ov);
 			void lyrP.then((l) => applyLyrics(query, my, l, o.songs));
 			if (!o.podsPending) {
@@ -215,20 +235,25 @@
 		if (!query || f === 'all' || f === 'audiobooks') return;
 		const key = `${query}|${f}`;
 		untrack(() => {
-			if (chip?.key === key) return;
+			if (chip?.key === key) {
+				// Back on a list that was still waiting for YouTube (its timer went when you left).
+				if (outOfReach(chip)) askChipAgain(key, 0);
+				return;
+			}
 			const cached = getCached<Chip>(`search:chip:${key}`);
 			if (cached) {
 				chip = { ...cached, loading: false, failed: false };
 				return;
 			}
 			// Songs: the All view already holds page one and its token.
-			if (f === 'songs' && ov && (ov.query === query || ov.correction) && songs.length) {
+			if (f === 'songs' && ov && !libraryOnly(ov) && (ov.query === query || ov.correction) && songs.length) {
 				chip = { key, query: ov.query, rows: [...songs], next: ov.songsContinuation, loading: false, failed: false, started: true, correction: ov.correction };
 				return;
 			}
 			chip = { key, query, rows: [], loading: false, failed: false, started: false };
 			void loadMore();
 		});
+		return () => clearTimeout(chipTimer);
 	});
 
 	// One request at a time per list: a new query or chip never waits for the last one's page.
@@ -246,14 +271,17 @@
 		});
 		return mine.done;
 	}
+	const outOfReach = (r: { correction?: api.SearchCorrection }) => r.correction?.kind === 'unreachable' || r.correction?.kind === 'offline';
+	let chipTimer: ReturnType<typeof setTimeout> | undefined;
 	/** A chip answered from the library alone: the same as `askAgain`. */
 	function askChipAgain(key: string, wait: number) {
-		setTimeout(async () => {
-			if (chip?.key !== key) return;
+		clearTimeout(chipTimer);
+		chipTimer = setTimeout(async () => {
+			const open = () => chip?.key === key && `${q}|${filter}` === key;
+			if (!chip || !open()) return;
 			const p = await api.searchPage(chip.query, filter as api.SearchChip, undefined).catch(() => null);
-			if (chip?.key !== key) return;
-			const kind = p?.correction?.kind;
-			if (!p || kind === 'unreachable' || kind === 'offline') return askChipAgain(key, Math.min(wait * 2, 300_000));
+			if (!chip || !open()) return;
+			if (!p || outOfReach(p)) return askChipAgain(key, nextWait(wait));
 			chip = { key, query: chip.query, rows: [], loading: false, failed: false, started: false };
 			void loadMore();
 		}, wait);
@@ -288,8 +316,7 @@
 				token = p.continuation;
 				if (!token) break;
 			}
-			const kind = chip?.correction?.kind;
-			if (kind === 'unreachable' || kind === 'offline') askChipAgain(key, 5_000);
+			if (chip && outOfReach(chip)) askChipAgain(key, FIRST_WAIT);
 			else putCached(`search:chip:${key}`, $state.snapshot(chip));
 		} catch {
 			if (chip?.key === key) chip.failed = true;

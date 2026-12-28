@@ -1042,7 +1042,10 @@ async function signInRound() {
 		await until(async () => (await wins()).includes('login'), { timeout: 30_000, msg: 'login window' });
 		await sleep(4000);
 		await inv('cancel_login');
-		await until(async () => !(await wins()).includes('login'), { timeout: 15_000, msg: 'login window closed' });
+		// Windows keeps the window for the next sign-in, hidden (session.rs `put_away`): closing it can
+		// take the main window with it.
+		const gone = async () => !(await wins()).includes('login') || (sys.IS_WIN && (await inv('plugin:window|is_visible', { label: 'login' })) === false);
+		await until(gone, { timeout: 15_000, msg: 'login window closed' });
 		await sleep(3000);
 		// The app is still whole: main answers and plays on.
 		await toMain();

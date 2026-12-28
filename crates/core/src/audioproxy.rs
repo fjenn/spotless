@@ -528,7 +528,7 @@ fn upstream_request_to(
     start: u64,
     end: u64,
 ) -> reqwest::RequestBuilder {
-    let mut req = crate::http::client()
+    let mut req = crate::http::client_for(url)
         .get(url)
         .header(header::RANGE.as_str(), format!("bytes={start}-{end}"))
         .header(header::ACCEPT_ENCODING.as_str(), "identity");

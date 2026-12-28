@@ -31,6 +31,7 @@ import app.spotless.core.UserDefaults
 import app.spotless.core.likedPlaylistId
 import app.spotless.core.nowSecs
 import app.spotless.design.Haptics
+import app.spotless.design.SavedArt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -63,7 +64,10 @@ class EventBridge(app: AppModel) : CoreEventListener {
 class PlayerStore(val core: CoreClient) {
     private val scope = mainScope()
     var queue: QueueState by mutableStateOf(QueueState.empty)
-    var now: NowPlaying? by mutableStateOf(null)
+    private val nowState = mutableStateOf<NowPlaying?>(null)
+    var now: NowPlaying?
+        get() = nowState.value
+        set(n) { nowState.value = n; n?.let { SavedArt.know(it.thumbnail, it.videoId) } }
     var paused by mutableStateOf(true)
     var position: Double by mutableStateOf(0.0)
     var duration: Double by mutableStateOf(0.0)
@@ -470,6 +474,9 @@ class AppModel(val core: CoreClient, prefs: UserDefaults? = defaultPrefs(core)) 
     }
 
     suspend fun start() {
+        // First: the covers saved with downloads, for the song that comes back with the queue. The
+        // calls below can wait on the network, which may be gone (issue #8).
+        downloads.refresh()
         library.refresh()
         player.refresh()
         settings.refresh()
@@ -482,7 +489,6 @@ class AppModel(val core: CoreClient, prefs: UserDefaults? = defaultPrefs(core)) 
         }
         podcasts.refresh()
         books.refresh()
-        downloads.refresh()
         account.start()
         devices.refresh()
         StreamQuality.shared.attach(this)

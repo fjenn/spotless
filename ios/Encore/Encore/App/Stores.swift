@@ -17,7 +17,7 @@ final class EventBridge: CoreEventListener, @unchecked Sendable {
 final class PlayerStore {
     let core: CoreClient
     var queue: QueueState = .empty
-    var now: NowPlaying?
+    var now: NowPlaying? { didSet { if let now { SavedArt.know(now.thumbnail, now.videoId) } } }
     var paused = true
     var position: Double = 0
     var duration: Double = 0
@@ -429,6 +429,9 @@ final class AppModel {
     }
 
     func start() async {
+        // First: the covers saved with downloads, for the song that comes back with the queue. The
+        // calls below can wait on the network, which may be gone (issue #8).
+        await downloads.refresh()
         await library.refresh()
         await player.refresh()
         await settings.refresh()
@@ -441,7 +444,6 @@ final class AppModel {
         }
         await podcasts.refresh()
         await books.refresh()
-        await downloads.refresh()
         await account.start()
         await devices.refresh()
         StreamQuality.shared.attach(self)

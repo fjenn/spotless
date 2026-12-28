@@ -147,7 +147,7 @@ fn c3_tvhtml5_is_last_and_only_for_a_signed_in_non_upload() {
                 assert_eq!(got, ["TVHTML5", "WEB_CREATOR"], "logged_in={logged_in}");
                 continue;
             }
-            let mut want = vec!["VISIONOS", "TVHTML5_SIMPLY"];
+            let mut want = vec!["VISIONOS", "IOS_PRODUCER", "TVHTML5_SIMPLY"];
             if logged_in {
                 want.push("TVHTML5");
             }
@@ -230,7 +230,9 @@ struct Seen {
     cookie: Option<String>,
 }
 
-/// `answer(clientName)` is the `/player` reply; `None` hangs up without one.
+/// `answer(clientName)` is the `/player` reply; `None` hangs up without one. An `error.code` in it
+/// is the reply's HTTP status, and `VISITOR` stands for the visitorData that asked: a link with
+/// `/cut/visitor` in it, the first visitorData's, answers 403. `sw.js_data` has a fresh one.
 fn stand_in(
     answer: impl Fn(&str, &str) -> Option<Value> + Send + 'static,
 ) -> (String, Arc<std::sync::Mutex<Vec<Seen>>>) {
@@ -239,6 +241,7 @@ fn stand_in(
     let seen: Arc<std::sync::Mutex<Vec<Seen>>> = Default::default();
     let (log, here) = (seen.clone(), origin.clone());
     std::thread::spawn(move || {
+        let mut fresh = 0;
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
             let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -263,17 +266,22 @@ fn stand_in(
             let _ = reader.read_exact(&mut body);
             let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
             let client = body["context"]["client"]["clientName"].as_str().unwrap_or("").to_owned();
+            let visitor = body["context"]["client"]["visitorData"].as_str().unwrap_or("").to_owned();
             log.lock().unwrap().push(Seen { line: line.clone(), client: client.clone(), cookie });
             let reply = if line.contains("/player") {
                 answer(&client, &here)
+            } else if line.contains("/sw.js_data") {
+                fresh += 1;
+                Some(json!([["x", null, [format!("Cgtfresh{fresh}")]]]))
             } else {
                 Some(json!({}))
             };
             let Some(reply) = reply else { continue };
-            let reply = reply.to_string();
+            let status = if line.contains("/cut/visitor ") { 403 } else { reply["error"]["code"].as_i64().unwrap_or(200) };
+            let reply = reply.to_string().replace("VISITOR", &visitor);
             let _ = write!(
                 stream,
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
                 reply.len()
             );
         }
@@ -291,6 +299,16 @@ fn resolve_against(
     signed_in: bool,
     answer: impl Fn(&str, &str) -> Option<Value> + Send + 'static,
 ) -> (Result<PlaybackData, ResolveError>, Vec<Seen>) {
+    let (mut got, seen) = resolve_at_once(signed_in, 1, answer);
+    (got.remove(0), seen)
+}
+
+/// `songs` different songs, resolved at the same time by one orchestrator.
+fn resolve_at_once(
+    signed_in: bool,
+    songs: usize,
+    answer: impl Fn(&str, &str) -> Option<Value> + Send + 'static,
+) -> (Vec<Result<PlaybackData, ResolveError>>, Vec<Seen>) {
     let proxy = offline();
     let (base, seen) = stand_in(answer);
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -309,7 +327,9 @@ fn resolve_against(
         let cipher = Arc::new(CipherDeobfuscator::new(None, &dir, config));
         let db = Arc::new(crate::db::Db::open(&dir.join("t.sqlite")).unwrap());
         let orch = Orchestrator::new(it, Clients::bundled(), cipher, Arc::new(PoTokenGenerator::new(db)));
-        orch.resolve("vid123abcXY", false, AudioQuality::Auto, &HashSet::new()).await
+        let none = HashSet::new();
+        let ids: Vec<String> = (0..songs).map(|i| format!("vid123abcX{i}")).collect();
+        futures_util::future::join_all(ids.iter().map(|id| orch.resolve(id, false, AudioQuality::Auto, &none))).await
     });
     let _ = std::fs::remove_dir_all(&dir);
     for request in proxy.lock().unwrap().iter() {
@@ -412,4 +432,90 @@ fn e2e_c2_no_answer_at_all_is_unreachable_signed_in_or_out() {
         let (got, _) = resolve_against(signed_in, |_, _| None);
         assert!(matches!(got, Err(ResolveError::Unreachable(_))), "{signed_in}: {:?}", got.err());
     }
+}
+
+/// Audio at `path` of the stand-in.
+fn plays(origin: &str, path: &str) -> Option<Value> {
+    Some(json!({
+        "playabilityStatus": { "status": "OK" },
+        "streamingData": { "expiresInSeconds": "21540", "adaptiveFormats": [{
+            "itag": 251, "url": format!("{origin}{path}"), "bitrate": 130000,
+            "mimeType": "audio/webm; codecs=\"opus\"", "audioQuality": "AUDIO_QUALITY_MEDIUM",
+            "contentLength": "1000"
+        }] }
+    }))
+}
+
+fn fresh_visitors(seen: &[Seen]) -> usize {
+    seen.iter().filter(|s| s.line.contains("/sw.js_data")).count()
+}
+
+/// Links that answer 403 go with the visitorData that asked: the same client is asked again with a
+/// fresh one, before any other client.
+#[test]
+#[ignore]
+fn e2e_links_cut_short_play_with_a_fresh_visitor() {
+    let (got, seen) = resolve_against(false, |client, origin| match client {
+        "VISIONOS" => plays(origin, "/cut/VISITOR"),
+        _ => refusal("UNPLAYABLE", "The page needs to be reloaded."),
+    });
+    let data = got.unwrap_or_else(|e| panic!("should play: {e:?}"));
+    assert_eq!(data.stream_client, "VISIONOS");
+    assert!(data.stream_url.ends_with("/cut/Cgtfresh1"), "{}", data.stream_url);
+    assert_eq!(fresh_visitors(&seen), 1);
+    assert_eq!(clients(&seen), ["WEB_REMIX", "VISIONOS", "VISIONOS"]);
+}
+
+/// The HTTP 400 some visitorData get for every song (no bot check, no playability at all).
+#[test]
+#[ignore]
+fn e2e_a_visitor_answered_http_400_is_replaced() {
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let (got, seen) = resolve_against(false, move |client, origin| match client {
+        "VISIONOS" if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 => {
+            Some(json!({ "error": { "code": 400, "status": "FAILED_PRECONDITION" } }))
+        }
+        "VISIONOS" => plays(origin, "/stream"),
+        _ => refusal("UNPLAYABLE", "The page needs to be reloaded."),
+    });
+    assert_eq!(got.unwrap_or_else(|e| panic!("should play: {e:?}")).stream_client, "VISIONOS");
+    assert_eq!(fresh_visitors(&seen), 1);
+}
+
+/// A tap, its hint and the lookahead refused together: one fresh visitorData serves all three.
+#[test]
+#[ignore]
+fn e2e_songs_refused_together_share_one_fresh_visitor() {
+    let (got, seen) = resolve_at_once(false, 3, |client, origin| match client {
+        "VISIONOS" => plays(origin, "/cut/VISITOR"),
+        _ => refusal("UNPLAYABLE", "The page needs to be reloaded."),
+    });
+    for g in got {
+        assert_eq!(g.unwrap_or_else(|e| panic!("should play: {e:?}")).stream_client, "VISIONOS");
+    }
+    assert_eq!(fresh_visitors(&seen), 1);
+}
+
+/// Refused whoever asks: a bounded number of requests, then the next clients, then the message.
+#[test]
+#[ignore]
+fn e2e_refused_whoever_asks_is_bounded() {
+    let (got, seen) = resolve_against(false, |_, _| {
+        refusal("UNPLAYABLE", "Sign in to confirm you’re not a bot")
+    });
+    assert!(matches!(got, Err(ResolveError::SignInRequired(_))), "{:?}", got.err());
+    let asked = |c: &str| clients(&seen).iter().filter(|x| *x == c).count();
+    assert_eq!((asked("VISIONOS"), asked("IOS_PRODUCER")), (1 + SECOND_CHANCES, 1), "{:?}", clients(&seen));
+    assert_eq!(fresh_visitors(&seen), VISITOR_REFRESHES);
+}
+
+/// The second client that needs neither PoToken nor cipher: what a phone has behind VISIONOS.
+#[test]
+#[ignore]
+fn e2e_ios_producer_plays_what_visionos_will_not() {
+    let (got, _) = resolve_against(false, |client, origin| match client {
+        "IOS_PRODUCER" => plays(origin, "/stream"),
+        _ => refusal("UNPLAYABLE", "The page needs to be reloaded."),
+    });
+    assert_eq!(got.unwrap_or_else(|e| panic!("should play: {e:?}")).stream_client, "IOS_PRODUCER");
 }
