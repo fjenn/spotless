@@ -1421,6 +1421,7 @@ impl AppState {
             .await;
         // A refusal holds the hints and the lookahead back; a working resolve lets them go.
         crate::firstaudio::note_resolve(resolved.as_ref().err().map(ResolveError::is_transient));
+        self.keep_anon_visitor();
         let data = resolved?;
         // Never cache rustypipe URLs: googlevideo serves them only for bounded-Range requests,
         // which mpv doesn't send → LOADING_FAILED(-13). Caching one poisons the videoId for ~6h.
@@ -1448,6 +1449,16 @@ impl AppState {
             );
         }
         Ok(data)
+    }
+
+    /// Keep the visitorData the orchestrator replaced a refused one with, so the next launch
+    /// doesn't start with the refused one again.
+    fn keep_anon_visitor(&self) {
+        if let Some(vd) = self.it.anon_visitor_data() {
+            if self.db.get_setting(ANON_VISITOR_KEY).as_deref() != Some(&vd) {
+                self.db.set_setting(ANON_VISITOR_KEY, &vd);
+            }
+        }
     }
 
     // ── stream: firstaudio ──
@@ -5769,6 +5780,9 @@ fn persist_fingerprint(q: &QueueState) -> u64 {
     q.radio.hash(&mut hasher);
     hasher.finish()
 }
+
+/// Where [`AppState::keep_anon_visitor`] writes. Internal: not in `UI_SETTINGS`, and not synced.
+pub(crate) const ANON_VISITOR_KEY: &str = "anon_visitor_data";
 
 /// Track failures in a row, with no playback in between, after which playback stops instead of
 /// moving on to the next track (Spotify stops too; it never cycles the whole queue).

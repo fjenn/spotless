@@ -207,6 +207,17 @@ impl InnerTube {
         Ok(metadata::parse_search(&value))
     }
 
+    /// [`search_videos`](Self::search_videos) for the app's own use, with music videos hidden or
+    /// not: nothing of it is shown, a song YouTube refuses plays its sound.
+    pub async fn search_uploads(
+        &self,
+        metadata_client: &YouTubeClient,
+        query: &str,
+    ) -> Result<SearchResult, Error> {
+        let value = self.search_raw(metadata_client, query, Some(FILTER_VIDEO), false).await?;
+        Ok(metadata::parse_search(&value))
+    }
+
     /// Unfiltered search → categorized sections (top / songs / albums / artists / playlists).
     pub async fn search_all(
         &self,

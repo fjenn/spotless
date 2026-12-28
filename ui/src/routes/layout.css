@@ -473,6 +473,17 @@
 ::-webkit-scrollbar-thumb:active {
 	background-color: var(--color-scroll-thumb-active) !important;
 }
+/* The main view keeps the bar's room even when the page fits. The pages size themselves by its width
+   (cover, padding), so on a page about as tall as the window the bar came, made the page shorter, went,
+   made it taller, and so on: the whole page shook (issue #6). Nothing changes where bars float. */
+#main-view {
+	scrollbar-gutter: stable;
+}
+@supports not (scrollbar-gutter: stable) {
+	#main-view {
+		overflow-y: scroll; /* macOS before 15.2; the empty track is transparent */
+	}
+}
 /* Shelves and chip rows scroll sideways without a visible bar. */
 .no-scrollbar {
 	scrollbar-width: none;

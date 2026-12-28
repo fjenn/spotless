@@ -143,6 +143,19 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+/**
+ * How long an open search that only the library could answer waits before it asks YouTube again, in
+ * milliseconds (the desktop's `searchwait.ts`). Ever more rarely: one search is a burst of requests,
+ * and YouTube's bot check lasts longer the more it gets. But never longer than a minute: up to 5
+ * minutes read as "search is broken". A new search asks at once and starts from the first wait.
+ */
+internal object SearchWait {
+    const val first = 5_000L
+    fun next(ms: Long): Long = min(ms * 2, 60_000L)
+    /** YouTube could not be asked: the rows are the library's. */
+    fun outOfReach(c: SearchCorrection?): Boolean = c?.kind == "unreachable" || c?.kind == "offline"
+}
+
 private class StartTile(val key: String, val title: String, val color: String, val route: Route?)
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -448,21 +461,20 @@ fun SearchFocusView() {
         if (query.isEmpty()) return
         delay(200)
         val o = overview
-        if (f == "songs" && o != null && overviewFor == query && o.songs.isNotEmpty()) {
+        if (f == "songs" && o != null && !o.libraryOnly && overviewFor == query && o.songs.isNotEmpty()) {
             chipQuery = o.query; chipItems = o.songs.map { it.card }; chipNext = o.songsContinuation
             chipCorrection = o.correction; chipStarted = true
             return
         }
-        // Asked again by itself while there is no answer, or only the library's. Ever more rarely: one
-        // search is a burst of requests, and YouTube's bot check lasts longer the more it gets.
-        var wait = 5_000L
+        // Asked again by itself while there is no answer, or only the library's.
+        var wait = SearchWait.first
         loadMore(first = true)
-        while (!chipStarted || (chipCorrection?.kind == "unreachable" || chipCorrection?.kind == "offline")) {
+        while (!chipStarted || SearchWait.outOfReach(chipCorrection)) {
             delay(wait)
-            wait = min(wait * 2, 300_000L)
+            wait = SearchWait.next(wait)
             if (chipStarted) {
                 val p = tryOrNull { app.core.searchPage(query = query, filter = f, continuation = null) } ?: continue
-                if (p.correction?.kind == "unreachable" || p.correction?.kind == "offline") continue
+                if (SearchWait.outOfReach(p.correction)) continue
                 chipItems = emptyList(); chipEpisodes = emptyList(); chipVideos = emptyList(); chipNext = null; chipStarted = false; chipCorrection = null; chipTryThese = null
             }
             loadMore(first = true)
@@ -547,7 +559,12 @@ fun SearchFocusView() {
                     TextField(query, ::setQuery, Modifier.weight(1f).testTag("search-input"), prompt = searchPrompt, promptColor = Palette.subdued,
                         font = Typo.font(16, Typo.Weight.medium), color = Palette.text, focused = focused, submitLabel = SubmitLabel.search,
                         autocorrectionDisabled = true, autocapitalization = KeyboardCapitalization.None,
-                        onSubmit = { suggesting = false; openLink(query) })
+                        onSubmit = {
+                            suggesting = false
+                            openLink(query)
+                            // The same words again while YouTube hasn't answered: ask now, not when the wait is over.
+                            if (failed || overview?.libraryOnly == true || SearchWait.outOfReach(chipCorrection)) retry += 1
+                        })
                     if (query.isNotEmpty()) {
                         Button({ setQuery("") }, Modifier.semantics { contentDescription = "Clear" }) {
                             Box(Modifier.size(width = 28.dp, height = 36.dp), contentAlignment = Alignment.Center) { Icon("x", size = 16.dp, tint = Palette.text) }
@@ -718,10 +735,10 @@ fun SearchFocusView() {
                 overviewFor = q
                 results = o.results
                 // Only the library answered: keep asking, and show YouTube's answer once it is there.
-                var wait = 5_000L
+                var wait = SearchWait.first
                 while (o.libraryOnly) {
                     delay(wait)
-                    wait = min(wait * 2, 300_000L)
+                    wait = SearchWait.next(wait)
                     val again = tryOrNull { app.core.searchOverview(query = q) } ?: continue
                     if (again.libraryOnly) continue
                     o = again

@@ -41,9 +41,18 @@ actor ArtworkCache {
                 SavedArt.path(url).flatMap { UIImage(contentsOfFile: $0) }?.preparingForDisplay()
             }
             // A picked playlist cover is a local file path (`set_playlist_cover`, stream ios-p2).
-            guard let u = url.hasPrefix("/") ? URL(fileURLWithPath: url) : URL(string: url),
-                  let (data, _) = try? await session.data(from: u) else { return saved() }
-            return UIImage(data: data)?.preparingForDisplay() ?? saved()
+            guard let u = url.hasPrefix("/") ? URL(fileURLWithPath: url) : URL(string: url) else { return saved() }
+            await SavedArt.ready()
+            let net = Task { try? await session.data(from: u).0 }
+            // Connected, but nothing answers (a weak signal, a hotel's Wi-Fi): a cover we have isn't
+            // held back for the minute a request may take.
+            let watch = Task {
+                try await Task.sleep(for: .seconds(SavedArt.networkSecs))
+                if SavedArt.path(url) != nil { net.cancel() }
+            }
+            let data = await net.value
+            watch.cancel()
+            return data.flatMap { UIImage(data: $0)?.preparingForDisplay() } ?? saved()
         }
         inflight[url] = t
         let img = await t.value
@@ -134,14 +143,51 @@ func sizedArt(_ url: String?, _ px: Int) -> String? {
 /// keeps its cover in the app, on the lock screen and in the Dynamic Island. Set from the downloads
 /// snapshot (`art`), whose URLs come in another size than the views ask for.
 enum SavedArt {
+    /// How long the network gets for a cover that is saved.
+    static let networkSecs = 3.0
     private static let lock = NSLock()
     nonisolated(unsafe) private static var files: [String: String] = [:]
+    /// Picture → the song it was shown for (`know`).
+    nonisolated(unsafe) private static var songs: [String: String] = [:]
+    nonisolated(unsafe) private static var dir = ""
+    nonisolated(unsafe) private static var done: Set<String> = []
+    nonisolated(unsafe) private static var loaded = false
 
-    static func set(_ art: [String: String]) {
+    static func set(_ art: [String: String], dir: String = "", done: Set<String> = []) {
         let m = Dictionary(art.map { (key($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
-        lock.withLock { files = m }
+        lock.withLock { files = m; self.dir = dir; self.done = done; loaded = true }
     }
-    static func path(_ url: String) -> String? { let k = key(url); return lock.withLock { files[k] } }
+    static func path(_ url: String) -> String? {
+        let k = key(url)
+        return lock.withLock {
+            if let f = files[k] { return f }
+            // The core keeps a song's cover under its id (`save_art`).
+            guard let id = songs[k], done.contains(id) else { return nil }
+            let f = "\(dir)/art/\(id).jpg"
+            return FileManager.default.fileExists(atPath: f) ? f : nil
+        }
+    }
+
+    /// `url` is the cover `videoId` plays under. It can be another picture than the one saved (the
+    /// song's own cover now, its video's then): the saved one stands in for it all the same.
+    static func know(_ url: String?, _ videoId: String) {
+        guard let url else { return }
+        let k = key(url)
+        lock.withLock {
+            // One cover, many songs of an album: the downloaded one stays.
+            if let had = songs[k], done.contains(had) { return }
+            songs[k] = videoId
+        }
+    }
+
+    /// A cover asked for before the downloads are known waits for them: at launch, a second at most.
+    static func ready() async {
+        for _ in 0..<20 {
+            if lock.withLock({ loaded }) { return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        lock.withLock { loaded = true }
+    }
 
     /// The picture whatever its size: Google's covers carry it after the last "=", a video's
     /// thumbnail is any of the files under its id.

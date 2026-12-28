@@ -210,6 +210,47 @@ async fn live_bad_visitor_data_heals() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Songs YouTube refuses to one address or identity and plays to another (Starboy, Ride, Bohemian
+/// Rhapsody: bot-checked over IPv6, played over IPv4, 2026-12-28). `FA_VISITOR` is the session's
+/// visitorData, to try one VISIONOS answers with HTTP 400; without it a fresh one is fetched.
+///
+/// ```sh
+/// ENCORE_IOS_CHAIN=1 cargo test -p encore-core --lib live_refused_songs_play -- --ignored --nocapture
+/// ```
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn live_refused_songs_play() {
+    let dir = std::env::temp_dir().join(format!("fa-refused-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let vd = match std::env::var("FA_VISITOR") {
+        Ok(v) => Some(v),
+        Err(_) => InnerTube::new(Session::default(), None).unwrap().fetch_visitor_data().await.ok(),
+    };
+    let it = InnerTube::new(Session { visitor_data: vd, ..Session::default() }, None).unwrap();
+    #[cfg(target_vendor = "apple")]
+    let js: Option<Arc<dyn crate::js::JsEngine>> = Some(Arc::new(crate::js::InProcEngine::jsc()));
+    #[cfg(not(target_vendor = "apple"))]
+    let js: Option<Arc<dyn crate::js::JsEngine>> = None;
+    let cipher = Arc::new(CipherDeobfuscator::new(js, &dir, Arc::new(PlayerConfigStore::new(&dir))));
+    let db = Arc::new(crate::db::Db::open(&dir.join("r.sqlite")).unwrap());
+    let orch = Orchestrator::new(it, Clients::bundled(), cipher, Arc::new(PoTokenGenerator::new(db)));
+    let mut refused = Vec::new();
+    for id in list("FA_BENCH_IDS", &["3_g2un5M350", "w1Smzzw_w7Q", "fJ9rUzIMcZQ"]) {
+        let t = Instant::now();
+        let d = orch.resolve(&id, false, AudioQuality::High, &Default::default()).await;
+        let refused_now = d.is_err();
+        println!("{id}: {:?} in {:.0} ms", d.as_ref().map(|d| (&d.stream_client, d.itag)), ms(t));
+        // A live playlist is fetched by mpv itself, over any address.
+        assert!(!d.is_ok_and(|d| d.live && crate::http::made_over_ipv4(&d.stream_url)), "{id}");
+        if refused_now {
+            refused.push(id);
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(refused.is_empty(), "refused: {refused:?}");
+}
+
 /// Which picture a podcast episode resolves to (the Mac `<video>` path), and whether a byte range
 /// deep in it is served at full speed in bounded chunks.
 ///

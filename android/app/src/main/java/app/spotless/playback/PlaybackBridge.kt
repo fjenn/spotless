@@ -60,6 +60,7 @@ import app.spotless.app.PlayerStore
 import app.spotless.core.AudioEngineControl
 import app.spotless.core.CoreEvent
 import app.spotless.core.NowPlaying
+import app.spotless.design.SavedArt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -306,7 +307,9 @@ class PlaybackBridge private constructor() {
     private fun prefetchNeighbours() {
         main.post {
             val p = app?.player ?: return@post
-            art.prefetch(listOf(p.next, p.previous).map { NowPlayingInfo.artURL(it?.thumbnail) })
+            val near = listOfNotNull(p.next, p.previous)
+            for (s in near) SavedArt.know(s.thumbnail, s.videoId)
+            art.prefetch(near.map { NowPlayingInfo.artURL(it.thumbnail) })
         }
     }
 
@@ -347,6 +350,7 @@ class PlaybackBridge private constructor() {
             return
         }
         val url = NowPlayingInfo.artURL(n.thumbnail)
+        SavedArt.know(url, n.videoId)
         val artwork = art.cached(url)
         if (artwork == null && url != null) loadArtwork(url)
         val state = NowPlayingState(now = n, paused = paused, position = position, duration = duration, speed = speed)
