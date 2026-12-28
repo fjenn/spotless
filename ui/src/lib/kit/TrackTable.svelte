@@ -38,6 +38,7 @@
 	import { SvelteSet } from 'svelte/reactivity';
 	import type { BrowseItem, SkipReason, SongItem } from '$lib/api';
 	import * as api from '$lib/api';
+	import { mixedTop, mixedWindow } from '$lib/rows';
 	import Icon from './Icon.svelte';
 	import ClockIcon from 'phosphor-svelte/lib/ClockIcon';
 	import CaretUpIcon from 'phosphor-svelte/lib/CaretUpIcon';
@@ -116,15 +117,15 @@
 
 	// Interleaved rows: one after display position `pos` when (pos + 1) is a multiple of `every`.
 	const mixEvery = $derived(interleave && interleave.every > 0 ? interleave.every : 0);
-	const mixHeight = $derived(interleave?.height ?? 56);
-	const mixedBefore = (pos: number) =>
-		mixEvery ? Math.min(interleave!.count, Math.floor(pos / mixEvery)) : 0;
+	const mixed = $derived(
+		mixEvery ? { every: mixEvery, count: interleave!.count, px: interleave!.height ?? 56 } : null
+	);
 	const mixedAfter = (pos: number) =>
 		mixEvery && (pos + 1) % mixEvery === 0 && (pos + 1) / mixEvery <= interleave!.count
 			? (pos + 1) / mixEvery - 1
 			: -1;
 	/** Offset of display position `pos` from the top of the body (windowing). */
-	const yOf = (pos: number) => pos * ROW + mixedBefore(pos) * mixHeight;
+	const yOf = (pos: number) => mixedTop(pos, ROW, mixed);
 
 	// Rows playback will step over (explicit filter, unresolvable): greyed like Spotify.
 	let fetchedReasons = $state<Record<string, SkipReason>>({});
@@ -431,11 +432,7 @@
 		if (!scroller || !body) return;
 		const top =
 			body.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
-		const avg = ROW + (mixEvery ? mixHeight / mixEvery : 0);
-		const from = Math.floor((scroller.scrollTop - top) / avg) - 10;
-		const count = Math.ceil(scroller.clientHeight / ROW) + 20;
-		const start = Math.max(0, Math.min(order.length, from));
-		const end = Math.max(start, Math.min(order.length, from + count));
+		const { start, end } = mixedWindow(scroller.scrollTop - top, scroller.clientHeight, order.length, ROW, mixed);
 		if (start !== win.start || end !== win.end) win = { start, end };
 	}
 

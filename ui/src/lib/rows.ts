@@ -113,3 +113,53 @@ export function blockWindows(
 		return w;
 	});
 }
+
+/** Extra rows mixed into a list: one after every `every` rows, until `count` of them are used up. */
+export interface Mixed {
+	every: number;
+	count: number;
+	px: number;
+}
+
+/** Height of everything above row `pos` in a list with rows mixed in (`pos` = total: the list's height). */
+export function mixedTop(pos: number, rowPx: number, mixed?: Mixed | null): number {
+	if (!mixed || mixed.every <= 0) return pos * rowPx;
+	return pos * rowPx + Math.min(mixed.count, Math.floor(pos / mixed.every)) * mixed.px;
+}
+
+/**
+ * `rowWindow` for a list with rows mixed in. `scrollTop` is measured from the list's own top (so it
+ * is negative while the list starts further down).
+ *
+ * The mixed rows end somewhere: a playlist gets 50 suggestions however long it is. Spreading their
+ * height over the whole list put the window further behind the viewport with every row past the
+ * last one, until the screen was blank, so the two parts are worked out separately.
+ */
+export function mixedWindow(
+	scrollTop: number,
+	viewportPx: number,
+	total: number,
+	rowPx: number = ROW_PX,
+	mixed?: Mixed | null
+): RowWindow {
+	if (total <= 0 || rowPx <= 0) return { start: 0, end: 0, padTop: 0, padBottom: 0 };
+	const every = mixed && mixed.every > 0 ? mixed.every : 0;
+	const groups = every ? Math.min(mixed!.count, Math.floor(total / every)) : 0;
+	const groupPx = every * rowPx + (mixed?.px ?? 0);
+	/** The row at offset `y`; a mixed row counts as the row above it. */
+	const rowAt = (y: number) => {
+		if (y >= groups * groupPx) return groups * every + Math.floor((y - groups * groupPx) / rowPx);
+		if (y < 0) return Math.floor(y / rowPx);
+		const g = Math.floor(y / groupPx);
+		return g * every + Math.min(every - 1, Math.floor((y - g * groupPx) / rowPx));
+	};
+	const start = Math.min(total, Math.max(0, rowAt(scrollTop) - OVERSCAN));
+	const end = Math.min(total, Math.max(start, rowAt(scrollTop + viewportPx) + 1 + OVERSCAN));
+	const top = mixedTop(start, rowPx, mixed);
+	return {
+		start,
+		end,
+		padTop: top,
+		padBottom: mixedTop(total, rowPx, mixed) - mixedTop(end, rowPx, mixed)
+	};
+}

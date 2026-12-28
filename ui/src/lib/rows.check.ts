@@ -7,7 +7,7 @@
 // two that make a windowed list feel broken rather than fast: a scroll height that changes as you
 // scroll (the scrollbar jumps under the pointer), and a window that does not actually cover the
 // viewport (blank strips at the edges).
-import { blockWindows, fullWindow, HEADING_PX, ROW_PX, rowWindow } from './rows.ts';
+import { blockWindows, fullWindow, HEADING_PX, mixedTop, mixedWindow, ROW_PX, rowWindow } from './rows.ts';
 
 function ok(cond: boolean, what: string): void {
 	if (!cond) throw new Error(`FAIL: ${what}`);
@@ -131,5 +131,44 @@ ok(withEmpty[1].end === 5, 'the block after an empty one still renders');
 const full = fullWindow(7);
 ok(full.start === 0 && full.end === 7, 'fullWindow renders everything');
 ok(full.padTop === 0 && full.padBottom === 0, 'fullWindow reserves nothing');
+
+// --- rows mixed in (Enhance, Smart Shuffle) ---------------------------------------------------
+// The suggestions stop at 50 while the playlist goes on, and the window drifted off the screen from
+// there: a blank page from about song 148. Checked against the rows laid out one by one, for every
+// way the two lengths can meet (ran out, exactly enough, more than fit, none).
+for (const rowPx of [ROW_PX, 32])
+	for (const every of [2, 3])
+		for (const [total, count] of [[300, 50], [2000, 50], [100, 50], [101, 50], [99, 500], [120, 0], [5, 50], [1, 1]]) {
+			const mixed = { every, count, px: 56 };
+			const label = `rowPx=${rowPx} every=${every} total=${total} count=${count}`;
+			const tops: number[] = [];
+			let y = 0;
+			for (let i = 0; i < total; i++) {
+				tops.push(y);
+				ok(mixedTop(i, rowPx, mixed) === y, `row ${i} starts where it is drawn (${label})`);
+				y += rowPx;
+				if ((i + 1) % every === 0 && (i + 1) / every <= count) y += mixed.px;
+			}
+			ok(mixedTop(total, rowPx, mixed) === y, `the whole height is reserved (${label})`);
+			// From above the list (the header is on screen) to past its end.
+			for (let top = -900; top <= y + 900; top += 37) {
+				const w = mixedWindow(top, VIEWPORT, total, rowPx, mixed);
+				const at = `${label} scrollTop=${top}`;
+				ok(w.start >= 0 && w.start <= w.end && w.end <= total, `the window is inside the list (${at})`);
+				ok(w.padTop === mixedTop(w.start, rowPx, mixed), `the slice sits at its own offset (${at})`);
+				ok(w.padBottom === y - mixedTop(w.end, rowPx, mixed), `the height never changes (${at})`);
+				const first = tops.findIndex((t, i) => (tops[i + 1] ?? y) > top && t < top + VIEWPORT);
+				const last = tops.findLastIndex((t, i) => (tops[i + 1] ?? y) > top && t < top + VIEWPORT);
+				if (first >= 0) ok(w.start <= first && w.end > last, `rows ${first} to ${last} are drawn (${at})`);
+				ok(w.end - w.start <= Math.ceil(VIEWPORT / rowPx) + 24, `only a screenful is drawn (${at})`);
+			}
+		}
+
+// Without mixed rows it is the plain window.
+for (let top = 0; top <= TOTAL * ROW_PX; top += 997) {
+	const a = mixedWindow(top, VIEWPORT, TOTAL);
+	const b = rowWindow(top, VIEWPORT, TOTAL);
+	ok(a.start === b.start && a.padTop === b.padTop, `the same slice as rowWindow at scrollTop=${top}`);
+}
 
 console.log('ok');

@@ -42,7 +42,7 @@
 	import CaretLeftIcon from 'phosphor-svelte/lib/CaretLeftIcon';
 	import CaretRightIcon from 'phosphor-svelte/lib/CaretRightIcon';
 	import UserCircleIcon from 'phosphor-svelte/lib/UserCircleIcon';
-	import { searchFocus } from './search.svelte';
+	import { searchAgain, searchFocus } from './search.svelte';
 	import { openProfileMenu } from '$lib/settings/profileMenu';
 	// ── stream: smart2 ── What's New bell (shell-layout.md: 32px, #b3b3b3 → white, 8px gaps).
 	import BellIcon from 'phosphor-svelte/lib/BellIcon';
@@ -202,6 +202,7 @@
 		navigatedFor = q;
 		const current = onSearch ? (page.url.searchParams.get('q') ?? '').trim() : null;
 		if (current !== q) goto(searchUrl(q), { replaceState: onSearch });
+		else searchAgain.seq++;
 	}
 
 	// Keep the field in step with navigation it didn't make (Back/Forward, a recent search, a

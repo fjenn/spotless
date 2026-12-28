@@ -156,6 +156,19 @@ import kotlin.math.roundToInt
 /// SwiftUI's `EdgeInsets` (the safe area Now Playing draws under).
 data class EdgeInsets(val top: Dp = 0.dp, val leading: Dp = 0.dp, val bottom: Dp = 0.dp, val trailing: Dp = 0.dp)
 
+/// How far down Now Playing sits, in px, `away` between 0 (up) and 1 (closed).
+/// Reduce Motion: it fades in place instead of sliding up. Closed, it waits below the screen all the
+/// same: invisible is not enough, it would take every touch meant for the app under it (animations
+/// are off with battery savers and "Remove animations"; spotless-publik issue #8).
+internal fun coverOffset(open: Boolean, away: Float, drag: Float, height: Float, reduceMotion: Boolean): Int {
+    val d = max(0f, drag)
+    return when {
+        !reduceMotion -> d + (height - d) * away
+        open -> d
+        else -> if (away < 1f) 0f else height
+    }.roundToInt()
+}
+
 @Composable
 fun NowPlayingCover() {
     val app = LocalAppModel.current
@@ -188,11 +201,7 @@ fun NowPlayingCover() {
         }
         Box(
             Modifier.fillMaxSize()
-                // Reduce Motion: Now Playing fades in place instead of sliding up. Once away it waits below
-                // the screen all the same: invisible is not enough, it would take every touch meant for
-                // the app under it (animations are off with battery savers and "Remove animations").
-                .offset { IntOffset(0, if (reduceMotion) (if (open) max(0f, drag.value).roundToInt() else if (away.value < 1f) 0 else hPx.roundToInt())
-                                       else (max(0f, drag.value) + (hPx - max(0f, drag.value)) * away.value).roundToInt()) }
+                .offset { IntOffset(0, coverOffset(open = open, away = away.value, drag = drag.value, height = hPx, reduceMotion = reduceMotion)) }
                 .drawWithContent { if (away.value < 1f) drawContent() }
                 .then(if (reduceMotion) Modifier.alpha(1f - away.value) else Modifier)
                 .then(if (app.router.nowPlayingOpen) Modifier.blocksTouches() else Modifier.clearAndSetSemantics {})

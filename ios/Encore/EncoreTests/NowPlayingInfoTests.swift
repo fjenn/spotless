@@ -1,4 +1,5 @@
 import MediaPlayer
+import Network
 import XCTest
 @testable import Encore
 
@@ -16,10 +17,12 @@ final class NowPlayingInfoTests: XCTestCase {
         let stubbed = ArtworkCache.stubbed
         ArtworkCache.stubbed = false
         defer { ArtworkCache.stubbed = stubbed; SavedArt.set([:]) }
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("cover-\(UUID().uuidString).jpg")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("covers-\(UUID().uuidString)")
+        let file = dir.appendingPathComponent("art/song-1.jpg")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         let img = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).image { UIColor.red.setFill(); $0.fill(CGRect(x: 0, y: 0, width: 64, height: 64)) }
         try XCTUnwrap(img.jpegData(compressionQuality: 0.9)).write(to: file)
-        defer { try? FileManager.default.removeItem(at: file) }
+        defer { try? FileManager.default.removeItem(at: dir) }
         // Port 1 answers nobody: the same as no network. Saved under the size the song came with.
         let thumb = "http://127.0.0.1:1/cover=w120-h120-l90-rj"
         let url = try XCTUnwrap(NowPlayingInfo.artURL(thumb))
@@ -29,6 +32,32 @@ final class NowPlayingInfoTests: XCTestCase {
         SavedArt.set([thumb: file.path])
         let art = await NowPlayingArtwork().load(url)
         XCTAssertNotNil(art)
+
+        // It plays under another picture than the one saved: found by its song.
+        SavedArt.set([:], dir: dir.path, done: ["song-1"])
+        let other = "http://127.0.0.1:1/video-frame=w120-h120-l90-rj"
+        XCTAssertNil(SavedArt.path(other))
+        SavedArt.know(other, "song-1")
+        SavedArt.know(other, "song-2") // the same cover on a song that isn't downloaded
+        XCTAssertEqual(SavedArt.path(other), file.path)
+        let byId = await NowPlayingArtwork().load(try XCTUnwrap(NowPlayingInfo.artURL(other)))
+        XCTAssertNotNil(byId)
+        // Connected, but nothing answers: the saved cover comes after a few seconds, not after a minute.
+        let silent = try NWListener(using: .tcp)
+        silent.newConnectionHandler = { $0.start(queue: .global()) }
+        silent.start(queue: .global())
+        defer { silent.cancel() }
+        for _ in 0..<50 where silent.port == nil || silent.port == .any { try await Task.sleep(for: .milliseconds(20)) }
+        let stuck = "http://127.0.0.1:\(try XCTUnwrap(silent.port?.rawValue))/c=w120-h120-l90-rj"
+        let start = Date()
+        async let late = NowPlayingArtwork().load(try XCTUnwrap(NowPlayingInfo.artURL(stuck)))
+        try await Task.sleep(for: .milliseconds(500))
+        SavedArt.know(stuck, "song-1") // known only after it was asked for
+        let lateArt = try await late
+        XCTAssertNotNil(lateArt)
+        XCTAssertLessThan(Date().timeIntervalSince(start), SavedArt.networkSecs + 3)
+        SavedArt.know("https://x/none=w60", "song-3")
+        XCTAssertNil(SavedArt.path("https://x/none=w60"), "not downloaded")
         XCTAssertEqual(SavedArt.key("https://i.ytimg.com/vi/abc_-1/hq720.jpg?sqp=x"), SavedArt.key("https://i.ytimg.com/vi_webp/abc_-1/maxresdefault.webp"))
         XCTAssertNotEqual(SavedArt.key("https://lh3.googleusercontent.com/a=w60-h60"), SavedArt.key("https://lh3.googleusercontent.com/b=w60-h60"))
     }

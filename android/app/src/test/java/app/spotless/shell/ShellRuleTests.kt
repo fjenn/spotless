@@ -25,6 +25,19 @@ class ShellRuleTests {
         assertEquals("flicking back the other way cancels", 0, d(-60f, v = 900f))
     }
 
+    /// spotless-publik #8: with animations off, the closed player lay invisible over the app and took
+    /// every touch. Closed, it is always a full screen down.
+    @Test fun testClosedPlayerIsOutOfTheWay() {
+        for (still in listOf(false, true)) for (drag in listOf(0f, 300f)) {
+            assertEquals("reduceMotion=$still", 2000, coverOffset(open = false, away = 1f, drag = drag, height = 2000f, reduceMotion = still))
+        }
+        assertEquals(0, coverOffset(open = true, away = 0f, drag = 0f, height = 2000f, reduceMotion = false))
+        assertEquals(1000, coverOffset(open = false, away = 0.5f, drag = 0f, height = 2000f, reduceMotion = false))
+        assertEquals("fades in place", 0, coverOffset(open = false, away = 0.5f, drag = 0f, height = 2000f, reduceMotion = true))
+        assertEquals("follows the finger", 300, coverOffset(open = true, away = 0f, drag = 300f, height = 2000f, reduceMotion = true))
+        assertEquals("not above the top", 0, coverOffset(open = true, away = 0f, drag = -50f, height = 2000f, reduceMotion = true))
+    }
+
     @Test fun testOfflineBarText() {
         assertEquals("No internet connection", OfflineBanner.text(offlineMode = false))
         assertEquals("Offline mode is on", OfflineBanner.text(offlineMode = true))
