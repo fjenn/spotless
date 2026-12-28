@@ -145,7 +145,7 @@ class DownloadStore(val core: CoreClient) {
     suspend fun refresh() {
         val s = tryOrNull { core.downloadsSnapshot() } ?: return
         snapshot = s
-        SavedArt.set(s.art ?: emptyMap())
+        SavedArt.set(s.art ?: emptyMap(), dir = s.dir, done = s.done.toSet())
         done = s.done.toSet()
         active = firstByVideoId(s.active)
         noteOffline()

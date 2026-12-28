@@ -278,10 +278,17 @@ jobs:
           echo "### Radio logic on recorded responses ($RUNNER_OS): passed" >> "$GITHUB_STEP_SUMMARY"
 
   # The sign-in window opened and closed like a user would, no WebDriver or DevTools port involved.
+  # Three ways, each on a fresh machine: through UI Automation, with plain mouse clicks (UI Automation
+  # switches WebView2's accessibility on, which most users never have), and closed while Spotless is
+  # minimized.
   windows-signin:
     if: inputs.only == '' || contains(format(' {0} ', inputs.only), ' windows-signin ')
     runs-on: windows-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        how: [automation, mouse, minimized]
     steps:
       - uses: actions/checkout@v4
       - name: Install Spotless
@@ -299,9 +306,14 @@ jobs:
           "SPOTLESS_APP=$($exe.FullName)" | Out-File -Append $env:GITHUB_ENV
       - name: Sign-in window, opened and closed
         shell: pwsh
-        run: ./e2e/scripts/signin-cancel-windows.ps1 -Exe $env:SPOTLESS_APP
+        run: |
+          switch ('${{ matrix.how }}') {
+            'mouse' { ./e2e/scripts/signin-cancel-mouse.ps1 -Exe $env:SPOTLESS_APP }
+            'minimized' { ./e2e/scripts/signin-cancel-mouse.ps1 -Exe $env:SPOTLESS_APP -Minimized }
+            default { ./e2e/scripts/signin-cancel-windows.ps1 -Exe $env:SPOTLESS_APP }
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: e2e-windows-signin
+          name: e2e-windows-signin-${{ matrix.how }}
           path: ${{ runner.temp }}/e2e-out/

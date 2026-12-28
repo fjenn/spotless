@@ -101,6 +101,11 @@ final class BrowseTests: XCTestCase {
         }
     }
 
+    /// A search YouTube doesn't answer is asked again after 5, 10, 20, 40 s, then every minute.
+    func testSearchIsAskedAgainEveryMinuteAtMost() {
+        let waits = sequence(first: SearchWait.first) { SearchWait.next($0) }.prefix(7)
+        XCTAssertEqual(Array(waits), [5, 10, 20, 40, 60, 60, 60])
+    }
 }
 
 final class BrowseSnapshotTests: SnapshotCase {

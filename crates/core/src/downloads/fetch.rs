@@ -275,7 +275,7 @@ where
             Some(t) => (have + chunk - 1).min(t - 1),
             None => have + chunk - 1,
         };
-        let mut req = crate::http::client()
+        let mut req = crate::http::client_for(&src.url)
             .get(&src.url)
             .header("Range", format!("bytes={have}-{end}"))
             .header("Accept-Encoding", "identity");

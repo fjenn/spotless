@@ -99,4 +99,9 @@ class MediaScreensTests {
         assertEquals("5:15", EffectsSheet.clock(315.2))
         assertEquals("1:02:05", EffectsSheet.clock(3725.0))
     }
+
+    /// A search YouTube doesn't answer is asked again after 5, 10, 20, 40 s, then every minute.
+    @Test fun testSearchIsAskedAgainEveryMinuteAtMost() {
+        assertEquals(listOf(5L, 10L, 20L, 40L, 60L, 60L, 60L), generateSequence(SearchWait.first) { SearchWait.next(it) }.take(7).map { it / 1000 }.toList())
+    }
 }

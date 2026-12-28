@@ -187,7 +187,9 @@ final class PlaybackBridge {
     private func prefetchNeighbours() {
         Task { @MainActor [weak self] in
             guard let self, let p = self.app?.player else { return }
-            self.art.prefetch([p.next, p.previous].map { NowPlayingInfo.artURL($0?.thumbnail) })
+            let near = [p.next, p.previous].compactMap { $0 }
+            for s in near { SavedArt.know(s.thumbnail, s.videoId) }
+            self.art.prefetch(near.map { NowPlayingInfo.artURL($0.thumbnail) })
         }
     }
 
@@ -261,6 +263,7 @@ final class PlaybackBridge {
             return
         }
         let url = NowPlayingInfo.artURL(n.thumbnail)
+        SavedArt.know(url, n.videoId)
         let artwork = art.cached(url)
         if artwork == nil, let url { loadArtwork(url) }
         let state = NowPlayingState(now: n, paused: paused, position: position, duration: duration, speed: speed)
@@ -271,7 +274,7 @@ final class PlaybackBridge {
         publishedPosition = position
         log(String(format: "NOWPLAYING reason=%@ title=\"%@\" artist=\"%@\" explicit=%@ duration=%.1f elapsed=%.1f rate=%.2f artwork=%@ state=%@",
                    reason, n.title, NowPlayingInfo.artistLine(n), n.explicit == true ? "1" : "0", duration, position,
-                   paused ? 0 : speed, artwork == nil ? "no" : "yes", paused ? "paused" : "playing"))
+                   paused ? 0.0 : speed, artwork == nil ? "no" : "yes", paused ? "paused" : "playing"))
     }
 
     /// Republish the real clock (after a long background, an unlock, a stall): the system only
