@@ -127,6 +127,8 @@ pub fn assemble(
     if let Some(hl) = db.get_setting("locale") {
         it.set_locale(&hl);
     }
+    // The one that replaced a refused visitorData (`AppState::keep_anon_visitor`).
+    it.set_anon_visitor_data(db.get_setting(state::ANON_VISITOR_KEY).filter(|s| !s.is_empty()));
     it.set_hide_videos(db.get_setting("hide_videos").as_deref() == Some("true"));
     it.set_blocked(crate::blocked::block_list(&db));
     let clients = Clients::bundled();

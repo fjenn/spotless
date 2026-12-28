@@ -8,17 +8,19 @@
 //! upload a failed HEAD demotes the URL instead of rejecting it, because there is no anonymous
 //! chain behind an upload to fall through to.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use innertube::{
     find_format, find_video_format, last_hls_segment, pick_hls_audio, pick_hls_variant,
     rustypipe_fallback, AudioQuality, Clients,
-    Format, InnerTube, Live, PlayerResponse, StreamingData, YouTubeClient, MAIN_CLIENT,
+    Format, InnerTube, Live, PlayerResponse, SongItem, StreamingData, YouTubeClient, MAIN_CLIENT,
     STREAM_FALLBACK_ORDER, UPLOAD_FALLBACK_ORDER,
 };
 use tokio::sync::Mutex;
+
+mod stand_in;
 
 use crate::cipher::CipherDeobfuscator;
 use crate::potoken::PoTokenGenerator;
@@ -166,6 +168,11 @@ pub struct Orchestrator {
     /// videoId → when its picture failed to load after it was handed out. Same TTL as
     /// `web_remix_failed`; see [`mark_video_failed`](Self::mark_video_failed).
     video_failed: std::sync::Mutex<HashMap<String, Instant>>,
+    /// When the last fresh visitorData were fetched. Held while one is, so songs refused together
+    /// (a tap, its hint, the lookahead) share it.
+    visitor_refreshes: Mutex<Vec<Instant>>,
+    /// The artists' own uploads that play where album tracks are refused.
+    stand_ins: std::sync::Mutex<stand_in::StandIns>,
 }
 
 const WEB_REMIX_BLACKLIST_TTL: Duration = Duration::from_secs(30 * 60);
@@ -187,13 +194,30 @@ fn claim_heal() -> bool {
     claim_every(&LAST, HEAL_COOLDOWN)
 }
 
-/// How often the anonymous clients may be handed a fresh visitorData after a bot check
-/// ([`Orchestrator::refresh_anon_visitor`]): one `sw.js_data` GET, never a burst of them.
+/// How often the anonymous clients may be handed a fresh visitorData after a refusal
+/// ([`Orchestrator::refresh_anon_visitor`]): [`VISITOR_REFRESHES`] `sw.js_data` GETs in this long,
+/// never a burst of them. Two, because a fresh one can be refused as well, and a phone has no
+/// PoToken client behind these.
 const VISITOR_REFRESH_EVERY: Duration = Duration::from_secs(10 * 60);
+const VISITOR_REFRESHES: usize = 2;
 
-fn claim_visitor_refresh() -> bool {
-    static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
-    claim_every(&LAST, VISITOR_REFRESH_EVERY)
+/// How often one resolve asks a refused anonymous client again as somebody else.
+const SECOND_CHANCES: usize = 2;
+
+/// Who an anonymous request went out as (`InnerTube::sent_as`): over IPv4 only or not, and the
+/// visitorData.
+type SentAs = (bool, Option<String>);
+
+/// YouTube refused who asked, not what for: a bot check, or an HTTP status that has nothing on the
+/// video. The status, 0 for a bot check.
+fn refused_asker(answer: &Result<PlayerResponse, innertube::Error>) -> Option<u16> {
+    match answer {
+        Ok(r) => {
+            let p = &r.playability_status;
+            (!p.is_ok() && p.reason.as_deref().is_some_and(crate::import::is_bot_check)).then_some(0)
+        }
+        Err(e) => e.status().filter(|s| matches!(s, 400 | 401 | 403 | 429)),
+    }
 }
 
 /// `true` at most once per `every`, process-wide.
@@ -265,6 +289,8 @@ impl Orchestrator {
             web_remix_failed: Arc::new(Mutex::new(HashMap::new())),
             video_replies: Default::default(),
             video_failed: Default::default(),
+            visitor_refreshes: Default::default(),
+            stand_ins: Default::default(),
         }
     }
 
@@ -296,6 +322,20 @@ impl Orchestrator {
         is_upload: bool,
         quality: AudioQuality,
         disabled: &HashSet<String>,
+    ) -> Result<PlaybackData, ResolveError> {
+        self.resolve_one(video_id, is_upload, quality, disabled, false).await
+    }
+
+    /// [`Self::resolve`] for exactly this video. `standing_in`: it is one that may play for a song
+    /// YouTube refuses, so what that song just went through (asking again as somebody else, the
+    /// last resort) is not gone through again, and nothing stands in for it.
+    async fn resolve_one(
+        &self,
+        video_id: &str,
+        is_upload: bool,
+        quality: AudioQuality,
+        disabled: &HashSet<String>,
+        standing_in: bool,
     ) -> Result<PlaybackData, ResolveError> {
         let prefer_high = matches!(quality, AudioQuality::High | AudioQuality::Auto);
         let logged_in = self.it.is_logged_in();
@@ -362,6 +402,7 @@ impl Orchestrator {
         let early_call = async {
             let key = early_key?;
             let c = self.clients.get(key)?;
+            let sent_as = self.it.sent_as(c);
             let pot = if c.use_web_po_tokens { session_pot } else { None };
             let c_sts = if c.use_signature_timestamp { sts } else { None };
             let answered = self.it.player(c, video_id, playlist_id, c_sts, pot).await;
@@ -384,7 +425,7 @@ impl Orchestrator {
                 }
                 None => None,
             };
-            Some((answered, probed))
+            Some(((sent_as, answered), probed))
         };
         let (main_res, early) = tokio::join!(main_call, early_call);
         let (mut early, mut probed) = match early {
@@ -471,13 +512,19 @@ impl Orchestrator {
         // WEB_REMIX, docs/research/23-ios-plan.md §3): it has no BotGuard, and without a PoToken
         // googlevideo serves a WEB_REMIX URL's first range only (docs/streams/ios-js.md). The
         // WEB_REMIX response above is still fetched first, as the metadata source.
-        let visit: Vec<isize> = if main_stream_last() {
+        let mut visit: VecDeque<isize> = if main_stream_last() {
             (0..=last_idx).chain([-1]).collect()
         } else {
             (-1..=last_idx).collect()
         };
 
-        for idx in visit {
+        let mut second_chances = if standing_in { 0 } else { SECOND_CHANCES };
+        // The album track whose file was refused, with the watch-history ping of the answer.
+        let mut cut: Option<(SongItem, Option<PlaybackPing>)> = None;
+        let mut stand_in_tried = standing_in;
+        while let Some(idx) = visit.pop_front() {
+            // Set for a client that never logs in: what a refusal is about (`change_asker`).
+            let mut anonymous: Option<SentAs> = None;
             let (key, resp): (String, PlayerResponse) = if idx == -1 {
                 // A WEB_REMIX stream that already died in the player is not retried for this
                 // video: it passed HEAD and failed anyway, so validation has nothing left to say.
@@ -517,29 +564,27 @@ impl Orchestrator {
                     continue;
                 }
                 let client_sts = if client.use_signature_timestamp { sts } else { None };
-                let mut answered = match early.take().filter(|_| idx == 0) {
+                let (sent_as, answered) = match early.take().filter(|_| idx == 0) {
                     Some(a) => a,
-                    None => {
-                        self.it.player(client, video_id, playlist_id, client_sts, client_pot).await
-                    }
+                    None => (
+                        self.it.sent_as(client),
+                        self.it.player(client, video_id, playlist_id, client_sts, client_pot).await,
+                    ),
                 };
-                // A client that never logs in, bot-checked: its visitorData is the likely cause
-                // (see `InnerTube::set_anon_visitor_data`), so give it a fresh anonymous one and
-                // ask once more. Rationed process-wide, so a flagged IP costs one extra request
-                // per ten minutes, not one per track.
-                let bot_checked = |a: &Result<PlayerResponse, innertube::Error>| {
-                    matches!(a, Ok(r) if !r.playability_status.is_ok()
-                        && r.playability_status.reason.as_deref().is_some_and(crate::import::is_bot_check))
-                };
-                if !client.login_supported
-                    && bot_checked(&answered)
-                    && self.refresh_anon_visitor().await
-                {
-                    if let Ok(r) = &answered {
-                        notes.push(playability_note(key, &r.playability_status));
+                if !client.login_supported {
+                    if let Some(status) = refused_asker(&answered).filter(|_| second_chances > 0) {
+                        // A 400 is about the visitorData alone: the same over both addresses.
+                        if self.change_asker(&sent_as, status != 400).await {
+                            second_chances -= 1;
+                            notes.push(match &answered {
+                                Ok(r) => playability_note(key, &r.playability_status),
+                                Err(e) => format!("{key}: {e}"),
+                            });
+                            visit.push_front(idx);
+                            continue;
+                        }
                     }
-                    answered =
-                        self.it.player(client, video_id, playlist_id, client_sts, client_pot).await;
+                    anonymous = Some(sent_as);
                 }
                 reached |= answered.is_ok();
                 match answered {
@@ -577,6 +622,28 @@ impl Orchestrator {
                     // segments 403 until that is solved: the playlist itself opens either way,
                     // so an unsolved one passes validation and fails in mpv. `sign` solves it
                     // and adds the PoToken (as a path segment here, see `with_pot`).
+                    //
+                    // mpv fetches the pieces itself, over IPv6 where there is any, and those of a
+                    // playlist asked for over IPv4 answer 403 there: ask for one that isn't.
+                    let again = match client.filter(|_| self.it.sent_as_ipv4()) {
+                        Some(c) => {
+                            let pot = if c.use_web_po_tokens { session_pot } else { None };
+                            let c_sts = if c.use_signature_timestamp { sts } else { None };
+                            let any = self.it.over_any_address();
+                            Some(any.player(c, video_id, playlist_id, c_sts, pot).await)
+                        }
+                        None => None,
+                    };
+                    let manifest = match again.as_ref().map(|r| r.as_ref().map(PlayerResponse::live)) {
+                        None => manifest,
+                        Some(Ok(Live::Hls(m))) => m,
+                        Some(_) => {
+                            login_wanted |= again
+                                .is_some_and(|r| r.is_ok_and(|r| asks_for_login(&r.playability_status)));
+                            notes.push(format!("{key}: live, but not over IPv6"));
+                            continue;
+                        }
+                    };
                     let mut url = manifest.to_owned();
                     if client.is_some_and(|c| c.use_web_po_tokens)
                         || NEEDS_N_TRANSFORM.contains(&key.as_str())
@@ -693,6 +760,26 @@ impl Orchestrator {
             };
             if let Err(why) = &valid {
                 notes.push(format!("{key}: stream probe {why}"));
+                if why == "HTTP 403" && cut.is_none() && !is_upload && !standing_in {
+                    let about = |r: &PlayerResponse| stand_in::album_track(video_id, r.video_details.as_ref());
+                    cut = main_resp.as_ref().and_then(about).or_else(|| about(&resp)).map(|song| {
+                        (song, main_ping.clone().or_else(|| playback_ping(&resp, &key)))
+                    });
+                }
+                // Links cut short (403 past the opening) go with who asked for them, like a bot
+                // check: the same client hands somebody else whole ones (seen 2026-12-28: VISIONOS
+                // 403 with one visitorData, 206 with the next, same song and address).
+                // Not for an album track while all of those are refused, whoever asks.
+                let hopeless = cut.is_some() && self.album_tracks_refused();
+                if let Some(sent_as) =
+                    anonymous.filter(|_| why == "HTTP 403" && second_chances > 0 && !hopeless)
+                {
+                    if self.change_asker(&sent_as, true).await {
+                        second_chances -= 1;
+                        visit.push_front(idx);
+                        continue;
+                    }
+                }
             }
             if valid.is_ok() {
                 crate::firstaudio::mark("resolve:validated"); // stream: firstaudio
@@ -756,6 +843,15 @@ impl Orchestrator {
                     }
                     None => notes.push(format!("{key}: no way past the cut")),
                 }
+                // The song before this one needed the artist's own upload: so will this one.
+                if let Some((song, ping)) =
+                    cut.as_ref().filter(|_| !stand_in_tried && self.album_tracks_refused())
+                {
+                    stand_in_tried = true;
+                    if let Some(d) = self.stand_in(song, quality, disabled).await {
+                        return Ok(played_by(d, song, ping.clone(), &main_resp));
+                    }
+                }
             }
         }
 
@@ -805,6 +901,18 @@ impl Orchestrator {
             tracing::warn!(video_id, "no authenticated client could stream this upload");
             return Err(ResolveError::UploadUnavailable(video_id.to_owned()));
         }
+        if let Some((song, ping)) = cut.as_ref().filter(|_| !stand_in_tried) {
+            if let Some(d) = self.stand_in(song, quality, disabled).await {
+                return Ok(played_by(d, song, ping.clone(), &main_resp));
+            }
+            notes.push("no upload of the artist's own plays".to_owned());
+        }
+        if standing_in {
+            tracing::info!(video_id, attempts = %notes.join("; "), "no stand-in");
+            return Err(nothing_played(video_id, logged_in, login_wanted, reached, verdict));
+        }
+        // The other songs play, so this is about this one: the queue moves on.
+        verdict |= cut.is_some() && self.album_tracks_refused();
         tracing::info!(video_id, "all InnerTube clients exhausted → rustypipe fallback");
         // The one WARN a failed resolve logs, with every attempt's answer in it.
         let fail = |notes: &[String], e: ResolveError| {
@@ -858,17 +966,11 @@ impl Orchestrator {
         }
     }
 
-    /// `resp`'s file stops early: googlevideo serves its first mebibyte and answers 403 past it.
-    /// Since autumn 2026 YouTube does that to some 10-20 % of anonymous visitors of the direct
-    /// client, on any network, and it goes by the visitorData: the same one is always cut off and
-    /// another one usually is not (OpenTubeX #4325, NewPipe #13824). The phones have no other
-    /// client that streams, and on the desktop these are the songs whose WEB_REMIX file is capped
-    /// as well, so such a listener could play next to nothing ("it just loads and loads, then it
-    /// stops", report of Dec 27, 2026).
-    ///
-    /// So ask once more as someone else, which cures the rest of the session too. While that is
-    /// rationed or came out the same, play the song from the HLS playlist of the same answer: it
-    /// is not cut off (ytm-rs #90, measured there).
+    /// `resp`'s file stops early: googlevideo serves its first mebibyte and answers 403 past it,
+    /// and asking as somebody else ([`Self::change_asker`]) did not help or is rationed. The HLS
+    /// playlist of the same answer is not cut off (ytm-rs #90, measured there), so play the song
+    /// from that. The phones have no other client that streams, and on the desktop these are the
+    /// songs whose WEB_REMIX file is capped as well.
     async fn past_the_cut(
         &self,
         client: &YouTubeClient,
@@ -878,31 +980,25 @@ impl Orchestrator {
         format: &Format,
     ) -> Option<(Format, String, i64)> {
         let headers = stream_headers(Some(client.user_agent.clone()), None, false);
-        let mut again = None;
-        if self.refresh_anon_visitor().await {
-            again = self
-                .it
-                .player(client, video_id, None, None, None)
-                .await
-                .ok()
-                .filter(|r| r.playability_status.is_ok());
-            if let Some(streaming) = again.as_ref().and_then(|r| r.streaming_data.as_ref()) {
-                if let Some((f, url)) =
-                    find_format(streaming, quality).and_then(|f| Some((f, f.direct_url()?)))
-                {
-                    if self.validate_stream(url, &headers, content_length(f)).await.is_ok() {
-                        tracing::info!(video_id, "cut off as one visitor, not as another");
-                        return Some((f.clone(), url.to_owned(), streaming.expires_in_seconds?));
-                    }
-                }
+        // mpv fetches the pieces itself, over IPv6 where there is any, and those of a playlist
+        // asked for over IPv4 answer 403 there: ask for one that isn't, as for a broadcast.
+        let again = match self.it.sent_as_ipv4() {
+            true => {
+                let any = self.it.over_any_address();
+                Some(any.player(client, video_id, None, None, None).await.ok()?)
             }
+            false => None,
+        };
+        let resp = again.as_ref().unwrap_or(resp);
+        if !resp.playability_status.is_ok() {
+            return None;
         }
-        let streaming = again.as_ref().unwrap_or(resp).streaming_data.as_ref()?;
+        let streaming = resp.streaming_data.as_ref()?;
         let master = self.fetch_manifest(streaming.hls_manifest_url.as_deref()?, &headers).await?;
         let url = pick_hls_audio(&master, quality)?;
         // The end of the song again, as for a file.
         let playlist = self.fetch_manifest(url, &headers).await?;
-        let end = crate::http::client()
+        let end = crate::http::client_for(url)
             .get(last_hls_segment(&playlist)?)
             .header("User-Agent", &client.user_agent)
             .timeout(Duration::from_secs(10))
@@ -917,21 +1013,37 @@ impl Orchestrator {
         Some((aac.clone(), url.to_owned(), streaming.expires_in_seconds?))
     }
 
-    /// The anonymous clients were bot-checked, or their files cut off: fetch them a fresh anonymous visitorData (one
-    /// `sw.js_data` GET, at most once per [`VISITOR_REFRESH_EVERY`]). `true` when the caller
-    /// should ask again with it.
-    async fn refresh_anon_visitor(&self) -> bool {
-        if !claim_visitor_refresh() {
+    /// YouTube refused an anonymous request sent as `sent_as`. It judges the address and the
+    /// visitorData apart, so change one of the two (`address`: unless it can't be the reason).
+    /// `true`: anonymous requests go out as somebody else now, ask again.
+    async fn change_asker(&self, sent_as: &SentAs, address: bool) -> bool {
+        // One at a time: of songs refused together the first changes it, the others ask again.
+        let mut refreshes = self.visitor_refreshes.lock().await;
+        let (ipv4, visitor) = sent_as;
+        let now_visitor = self.it.anon_visitor_data().or_else(|| self.it.visitor_data());
+        if now_visitor != *visitor || (address && !ipv4 && self.it.address_refused(false)) {
+            return true;
+        }
+        // IPv4 is what a refused IPv6 address was left for: back there only as the last thing.
+        self.refresh_anon_visitor(&mut refreshes).await || (address && self.it.address_refused(*ipv4))
+    }
+
+    /// Fetch the anonymous clients a fresh anonymous visitorData (one `sw.js_data` GET, rationed:
+    /// [`VISITOR_REFRESH_EVERY`]). `true` when the caller should ask again with it.
+    async fn refresh_anon_visitor(&self, refreshes: &mut Vec<Instant>) -> bool {
+        refreshes.retain(|t| t.elapsed() < VISITOR_REFRESH_EVERY);
+        if refreshes.len() >= VISITOR_REFRESHES {
             return false;
         }
         match self.it.fetch_visitor_data().await {
             Ok(vd) => {
-                tracing::warn!("anonymous client turned away: retrying with a fresh visitorData");
+                refreshes.push(Instant::now());
+                tracing::warn!("anonymous client refused: retrying with a fresh visitorData");
                 self.it.set_anon_visitor_data(Some(vd));
                 true
             }
             Err(e) => {
-                tracing::warn!(error = %e, "anonymous client turned away; no fresh visitorData");
+                tracing::warn!(error = %e, "anonymous client refused; no fresh visitorData");
                 false
             }
         }
@@ -1112,11 +1224,11 @@ impl Orchestrator {
         content_length: Option<u64>,
     ) -> Result<(), String> {
         let req = match content_length.filter(|n| *n > 0).filter(|_| is_youtube_stream(url)) {
-            Some(len) => crate::http::client()
+            Some(len) => crate::http::client_for(url)
                 .get(url)
                 .header("Range", format!("bytes={}-{}", len.saturating_sub(256), len - 1))
                 .header("Accept-Encoding", "identity"),
-            None => crate::http::client().head(url),
+            None => crate::http::client_for(url).head(url),
         };
         // The 10s budget is a property of this one probe, not of the app's HTTP.
         let mut req = req.timeout(Duration::from_secs(10));
@@ -1135,7 +1247,7 @@ impl Orchestrator {
     /// a plain GET within the same budget says whether the manifest host honours this client, and
     /// its body is what the rendition is picked from. `None` on any error.
     async fn fetch_manifest(&self, url: &str, headers: &HashMap<String, String>) -> Option<String> {
-        let mut req = crate::http::client().get(url).timeout(Duration::from_secs(10));
+        let mut req = crate::http::client_for(url).get(url).timeout(Duration::from_secs(10));
         for (k, v) in headers {
             req = req.header(k, v);
         }
@@ -1210,6 +1322,27 @@ impl Orchestrator {
             live,
             stream_client: client.to_owned(),
         }
+    }
+}
+
+/// `d` is an upload's stream, playing for `song`: everything but the sound stays the song's.
+fn played_by(
+    d: PlaybackData,
+    song: &SongItem,
+    ping: Option<PlaybackPing>,
+    main_resp: &Option<PlayerResponse>,
+) -> PlaybackData {
+    let vd = main_resp.as_ref().and_then(|r| r.video_details.as_ref());
+    PlaybackData {
+        video_id: song.video_id.clone(),
+        playback_ping: ping,
+        title: Some(song.title.clone()),
+        artists: Some(song.artists.clone()),
+        duration: vd.and_then(|v| v.length_seconds.clone()),
+        thumbnail: main_resp.as_ref().and_then(best_thumbnail),
+        is_video: vd.and_then(|v| v.is_music_video()),
+        is_episode: vd.and_then(|v| v.is_podcast_episode()),
+        ..d
     }
 }
 

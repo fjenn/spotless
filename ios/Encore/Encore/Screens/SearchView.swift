@@ -163,6 +163,17 @@ struct BrowseTile: View {
 /// Our own placeholder (Spotify's wording is theirs).
 let searchPrompt = "Songs, artists or podcasts"
 
+/// How long an open search that only the library could answer waits before it asks YouTube again, in
+/// seconds (the desktop's `searchwait.ts`). Ever more rarely: one search is a burst of requests, and
+/// YouTube's bot check lasts longer the more it gets. But never longer than a minute: up to 5 minutes
+/// read as "search is broken". A new search asks at once and starts from the first wait.
+enum SearchWait {
+    static let first = 5
+    static func next(_ s: Int) -> Int { min(s * 2, 60) }
+    /// YouTube could not be asked: the rows are the library's.
+    static func outOfReach(_ c: SearchCorrection?) -> Bool { c?.kind == "unreachable" || c?.kind == "offline" }
+}
+
 struct SearchFocusView: View {
     @Environment(AppModel.self) private var app
     @FocusState private var focused: Bool
@@ -216,7 +227,12 @@ struct SearchFocusView: View {
                             guard q.count - old.count > 3 else { return }
                             openLink(q)
                         }
-                        .onSubmit { suggesting = false; openLink(query) }
+                        .onSubmit {
+                            suggesting = false
+                            openLink(query)
+                            // The same words again while YouTube hasn't answered: ask now, not when the wait is over.
+                            if failed || overview?.libraryOnly == true || SearchWait.outOfReach(chipCorrection) { retry += 1 }
+                        }
                         .onChange(of: query) { _, q in suggesting = (focused || suggesting) && !q.isEmpty && q != picked }
                     if !query.isEmpty {
                         Button { query = "" } label: { Icon(name: "x", size: 16).foregroundStyle(Palette.text).frame(width: 28, height: 36) }
@@ -266,10 +282,10 @@ struct SearchFocusView: View {
                 overviewFor = query
                 results = o.results
                 // Only the library answered: keep asking, and show YouTube's answer once it is there.
-                var wait: UInt64 = 5
+                var wait = SearchWait.first
                 while o.libraryOnly {
-                    try await Task.sleep(nanoseconds: wait * 1_000_000_000)
-                    wait = min(wait * 2, 300)
+                    try await Task.sleep(for: .seconds(wait))
+                    wait = SearchWait.next(wait)
                     guard let again = try? await app.core.searchOverview(query: query), !again.libraryOnly else { continue }
                     guard !Task.isCancelled else { return }
                     o = again
@@ -522,21 +538,20 @@ struct SearchFocusView: View {
         guard let f = chipFilter, !query.isEmpty else { return }
         try? await Task.sleep(nanoseconds: 200_000_000)
         guard !Task.isCancelled else { return }
-        if f == "songs", let o = overview, overviewFor == query, !o.songs.isEmpty {
+        if f == "songs", let o = overview, !o.libraryOnly, overviewFor == query, !o.songs.isEmpty {
             chipQuery = o.query; chipItems = o.songs.map(\.card); chipNext = o.songsContinuation
             chipCorrection = o.correction; chipStarted = true
             return
         }
         // Asked again by itself while there is no answer, or only the library's.
-        func libraryOnly(_ c: SearchCorrection?) -> Bool { c?.kind == "unreachable" || c?.kind == "offline" }
-        var wait: UInt64 = 5
+        var wait = SearchWait.first
         await loadMore(first: true)
-        while !Task.isCancelled, !chipStarted || libraryOnly(chipCorrection) {
-            try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
+        while !Task.isCancelled, !chipStarted || SearchWait.outOfReach(chipCorrection) {
+            try? await Task.sleep(for: .seconds(wait))
             guard !Task.isCancelled else { return }
-            wait = min(wait * 2, 300)
+            wait = SearchWait.next(wait)
             if chipStarted {
-                guard let p = try? await app.core.searchPage(query: query, filter: f, continuation: nil), !libraryOnly(p.correction) else { continue }
+                guard let p = try? await app.core.searchPage(query: query, filter: f, continuation: nil), !SearchWait.outOfReach(p.correction) else { continue }
                 guard !Task.isCancelled else { return }
                 chipItems = []; chipEpisodes = []; chipVideos = []; chipNext = nil; chipStarted = false; chipCorrection = nil; chipTryThese = nil
             }

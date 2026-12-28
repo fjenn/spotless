@@ -29,7 +29,14 @@ impl MockServer {
     /// `respond` maps a request to a status and a JSON body. One connection per request
     /// (`Connection: close`), so there is no keep-alive state to reason about.
     pub fn start(respond: impl Fn(&Seen) -> (u16, String) + Send + 'static) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local port");
+        Self::on(TcpListener::bind("127.0.0.1:0").expect("bind a local port"), respond)
+    }
+
+    /// [`start`](Self::start) on a listener of the test's own (another address).
+    pub fn on(
+        listener: TcpListener,
+        respond: impl Fn(&Seen) -> (u16, String) + Send + 'static,
+    ) -> Self {
         let base_url = format!("http://{}/youtubei/v1/", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();

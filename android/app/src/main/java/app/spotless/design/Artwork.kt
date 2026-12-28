@@ -41,6 +41,10 @@ import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
@@ -53,20 +57,58 @@ import kotlin.math.min
  * (`art`), whose URLs come in another size than the views ask for.
  */
 object SavedArt : Interceptor {
-    @Volatile private var files: Map<String, String> = emptyMap()
+    /** How long the network gets for a cover that is saved. */
+    private const val NETWORK_MS = 3_000L
+    private class Saved(val files: Map<String, String>, val dir: String, val done: Set<String>)
+    @Volatile private var saved = Saved(emptyMap(), "", emptySet())
+    /** Picture → the song it was shown for (`know`). */
+    private val songs = ConcurrentHashMap<String, String>()
+    private val loaded = CompletableDeferred<Unit>()
     private val video = Regex("ytimg\\.com/vi(?:_webp)?/([^/]+)")
     private val size = Regex("=[wsh]\\d+[^/=]*$")
 
-    fun set(art: Map<String, String>) { files = art.entries.associate { key(it.key) to it.value } }
-    fun path(url: String): String? = files[key(url)]
+    fun set(art: Map<String, String>, dir: String = "", done: Set<String> = emptySet()) {
+        saved = Saved(art.entries.associate { key(it.key) to it.value }, dir, done)
+        loaded.complete(Unit)
+    }
+    fun path(url: String): String? {
+        val k = key(url); val s = saved
+        // The core keeps a song's cover under its id (`save_art`).
+        return s.files[k] ?: songs[k]?.takeIf { it in s.done }?.let { "${s.dir}/art/$it.jpg" }?.takeIf { File(it).exists() }
+    }
+
+    /**
+     * `url` is the cover `videoId` plays under. It can be another picture than the one saved (the
+     * song's own cover now, its video's then): the saved one stands in for it all the same.
+     */
+    fun know(url: String?, videoId: String) {
+        if (url == null) return
+        // One cover, many songs of an album: the downloaded one stays.
+        songs.compute(key(url)) { _, had -> if (had != null && had in saved.done) had else videoId }
+    }
+
+    /** A cover asked for before the downloads are known waits for them: at launch, a second at most. */
+    private suspend fun ready() {
+        if (loaded.isCompleted) return
+        withTimeoutOrNull(1_000) { loaded.await() }
+        loaded.complete(Unit)
+    }
 
     /** The picture whatever its size: Google's covers carry it after the last "=", a video's thumbnail is any of the files under its id. */
     fun key(url: String): String = video.find(url)?.let { "vi/" + it.groupValues[1] } ?: url.replace(size, "")
 
     override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
-        val r = chain.proceed()
-        if (r !is ErrorResult) return r
-        val file = (chain.request.data as? String)?.let { path(it) } ?: return r
+        val url = chain.request.data as? String ?: return chain.proceed()
+        ready()
+        val r = coroutineScope {
+            val net = async { chain.proceed() }
+            // Connected, but nothing answers (a weak signal, a hotel's Wi-Fi): a cover we have isn't
+            // held back for as long as a request may take.
+            val quick = withTimeoutOrNull(NETWORK_MS) { net.await() }
+            if (quick == null && path(url) != null) { net.cancel(); null } else quick ?: net.await()
+        }
+        if (r != null && r !is ErrorResult) return r
+        val file = path(url) ?: return r ?: chain.proceed()
         return chain.withRequest(chain.request.newBuilder().data(File(file)).build()).proceed()
     }
 
