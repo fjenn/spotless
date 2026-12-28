@@ -152,7 +152,11 @@ impl Orchestrator {
             for upload in &uploads {
                 match self.resolve_one(upload, false, quality, &disabled, true).await {
                     Ok(d) if !d.live => {
-                        tracing::info!(video_id = id, upload, "files refused, playing the artist's own upload");
+                        tracing::info!(
+                            video_id = id,
+                            upload,
+                            "files refused, playing the artist's own upload"
+                        );
                         let mut s = self.stand_ins.lock().unwrap();
                         s.needed = Some(Instant::now());
                         s.refused = None;
@@ -165,7 +169,11 @@ impl Orchestrator {
             if refused {
                 self.stand_ins.lock().unwrap().refused = Some(Instant::now());
             }
-            tracing::info!(video_id = id, tried = uploads.len(), "files refused, and no upload plays");
+            tracing::info!(
+                video_id = id,
+                tried = uploads.len(),
+                "files refused, and no upload plays"
+            );
             None
         })
     }
@@ -227,10 +235,8 @@ mod tests {
 
     #[test]
     fn a_name_with_a_comma_and_a_song_by_two() {
-        let by = |artists: &str| SongItem {
-            is_video: false,
-            ..upload("a", "Song", artists, "3:00")
-        };
+        let by =
+            |artists: &str| SongItem { is_video: false, ..upload("a", "Song", artists, "3:00") };
         let own = |artists: &str, channel: &str| {
             own_uploads(&by(artists), &[upload("u", "Song", channel, "3:01")]).len()
         };

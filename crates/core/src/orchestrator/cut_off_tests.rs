@@ -28,7 +28,11 @@ type Log = Arc<std::sync::Mutex<Vec<String>>>;
 const GLORY_BOX: &str = "alb456abcXY";
 
 fn title(id: &str) -> &'static str {
-    if id == GLORY_BOX { "Glory Box" } else { "Roads" }
+    if id == GLORY_BOX {
+        "Glory Box"
+    } else {
+        "Roads"
+    }
 }
 
 /// A videos search: a fan's upload first, then the artist's own, a video with an intro among them.
@@ -118,7 +122,9 @@ fn youtube(yt: YouTube) -> (String, Log) {
                 };
                 (200, reply.to_string())
             } else if path.contains("/search") {
-                seen.lock().unwrap().push(format!("search {}", body["query"].as_str().unwrap_or_default()));
+                seen.lock()
+                    .unwrap()
+                    .push(format!("search {}", body["query"].as_str().unwrap_or_default()));
                 (200, uploads().to_string())
             } else if path == "/sw.js_data" {
                 match visitors.next() {
@@ -170,7 +176,8 @@ fn play(
         let config = Arc::new(crate::cipher::PlayerConfigStore::new(&dir));
         let cipher = Arc::new(CipherDeobfuscator::new(None, &dir, config));
         let db = Arc::new(crate::db::Db::open(&dir.join("t.sqlite")).unwrap());
-        let o = Orchestrator::new(it, Clients::bundled(), cipher, Arc::new(PoTokenGenerator::new(db)));
+        let o =
+            Orchestrator::new(it, Clients::bundled(), cipher, Arc::new(PoTokenGenerator::new(db)));
         let mut got = Vec::new();
         for id in ids {
             got.push(o.resolve(id, false, AudioQuality::Auto, &HashSet::new()).await);
@@ -190,7 +197,8 @@ fn count(log: &[String], what: &str) -> usize {
 #[test]
 #[ignore]
 fn a_cut_off_listener_plays_as_someone_else() {
-    let yt = YouTube { visitors: &["CgtFREEaaaaaaaaaaaaaaaaaaa"], hls_works: true, uploads_play: true };
+    let yt =
+        YouTube { visitors: &["CgtFREEaaaaaaaaaaaaaaaaaaa"], hls_works: true, uploads_play: true };
     let (got, log) = play(yt, &["vid123abcXY", "vid456abcXY"]);
     for d in got {
         let d = d.expect("plays");
@@ -232,7 +240,8 @@ fn a_song_with_no_way_past_the_cut_is_refused() {
 #[test]
 #[ignore]
 fn an_album_track_refused_to_everybody_plays_from_the_artists_own_upload() {
-    let visitors = &["CgtFREEaaaaaaaaaaaaaaaaaaa", "CgtFREEbbbbbbbbbbbbbbbbbbb", "CgtFREEccccccccccccccccccc"];
+    let visitors =
+        &["CgtFREEaaaaaaaaaaaaaaaaaaa", "CgtFREEbbbbbbbbbbbbbbbbbbb", "CgtFREEccccccccccccccccccc"];
     let yt = YouTube { visitors, hls_works: false, uploads_play: true };
     let ids = &["alb123abcXY", "alb456abcXY", "alb123abcXY", "vid123abcXY"];
     let (mut got, log) = play(yt, ids);
@@ -243,7 +252,10 @@ fn an_album_track_refused_to_everybody_plays_from_the_artists_own_upload() {
         let upload = if *id == GLORY_BOX { "uplboxboxXY" } else { "uplupluplXY" };
         assert!(d.stream_url.ends_with(&format!("/file/whole/{upload}")), "{}", d.stream_url);
         assert_eq!((d.video_id.as_str(), d.title.as_deref()), (*id, Some(title(id))));
-        assert_eq!((d.artists.as_deref(), d.stream_client.as_str()), (Some("Portishead"), "VISIONOS"));
+        assert_eq!(
+            (d.artists.as_deref(), d.stream_client.as_str()),
+            (Some("Portishead"), "VISIONOS")
+        );
     }
     assert_eq!(count(&log, "search"), 2, "{log:?}");
     assert_eq!(count(&log, "VISIONOS alb123abcXY"), 1 + SECOND_CHANCES + 1, "{log:?}");
