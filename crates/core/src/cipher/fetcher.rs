@@ -41,9 +41,8 @@ impl PlayerJsFetcher {
         PlayerJsFetcher { cache_dir }
     }
 
-    /// Return the current `player.js` (cached if fresh, else fetched fresh and cached).
-    pub async fn fetch(&self) -> Result<PlayerJs, Error> {
-        let hash = self.current_hash().await?;
+    /// Return the `player.js` of `hash` (cached if fresh, else fetched fresh and cached).
+    pub async fn fetch(&self, hash: String) -> Result<PlayerJs, Error> {
         let cached = self.cache_dir.join(format!("player_{hash}.js"));
         if let Some(js) = read_if_fresh(&cached) {
             tracing::debug!(hash, "player.js cache hit");
@@ -74,7 +73,18 @@ impl PlayerJsFetcher {
         }
     }
 
-    async fn current_hash(&self) -> Result<String, Error> {
+    /// The player YouTube names right now. Ask once per analysis: while it rolls a new one out,
+    /// one request gets the old and the next the new (3 of 80 on 2026-12-28, five days in).
+    pub async fn current_hash(&self) -> Result<String, Error> {
+        // The live tests pin a player: YouTube hands out several at once while it rolls one out.
+        #[cfg(test)]
+        if let Ok(hash) = std::env::var("FA_PLAYER") {
+            // "a,b": a, then b, in turn.
+            static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let hashes: Vec<&str> = hash.split(',').collect();
+            let n = ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return Ok(hashes[n % hashes.len()].to_owned());
+        }
         let body = get(IFRAME_API).await?.error_for_status()?.text().await?;
         extract_hash(&body).ok_or(Error::NoHash)
     }

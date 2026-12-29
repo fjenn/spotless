@@ -1,5 +1,5 @@
 //! YouTube cuts files off after the first mebibyte, for a listener ([`Orchestrator::past_the_cut`])
-//! or for album tracks whoever asks ([`Orchestrator::stand_in`]): the whole `resolve` against a
+//! or for album tracks whoever asks ([`Orchestrator::play`]): all of it against a
 //! local stand-in that does the same. Ignored by default like `refused_rules`' `e2e_` tests, whose
 //! proxy keeps everything else on this machine:
 //! `cargo test -p encore-core --lib cut_off_tests -- --ignored`
@@ -180,7 +180,7 @@ fn play(
             Orchestrator::new(it, Clients::bundled(), cipher, Arc::new(PoTokenGenerator::new(db)));
         let mut got = Vec::new();
         for id in ids {
-            got.push(o.resolve(id, false, AudioQuality::Auto, &HashSet::new()).await);
+            got.push(o.play(id, false, AudioQuality::Auto, &HashSet::new(), false).await.map(|(d, _)| d));
         }
         got
     });
@@ -222,16 +222,15 @@ fn a_cut_off_song_plays_from_its_playlist() {
     assert_eq!((count(&log, "VISIONOS"), count(&log, "search")), (2, 0), "{log:?}");
 }
 
-/// The playlist's sound refused as well: said as YouTube refusing us, never as a missing song. It
-/// is no album track, so nothing is searched for.
+/// The playlist's sound refused as well, and nobody else uploaded it: said as YouTube refusing us,
+/// never as a missing song, and nothing else plays for it.
 #[test]
 #[ignore]
 fn a_song_with_no_way_past_the_cut_is_refused() {
     let yt = YouTube { visitors: &[], hls_works: false, uploads_play: true };
-    let (mut got, log) = play(yt, &["vid123abcXY"]);
+    let (mut got, _) = play(yt, &["vid123abcXY"]);
     let e = got.remove(0).err();
     assert!(matches!(e, Some(ResolveError::Refused(_))), "{e:?}");
-    assert_eq!(count(&log, "search"), 0, "{log:?}");
 }
 
 /// publik's reports of Dec 28, 2026: every album track refused, whoever asks, uploads fine. The
@@ -251,16 +250,13 @@ fn an_album_track_refused_to_everybody_plays_from_the_artists_own_upload() {
         let d = d.expect("plays");
         let upload = if *id == GLORY_BOX { "uplboxboxXY" } else { "uplupluplXY" };
         assert!(d.stream_url.ends_with(&format!("/file/whole/{upload}")), "{}", d.stream_url);
-        assert_eq!((d.video_id.as_str(), d.title.as_deref()), (*id, Some(title(id))));
-        assert_eq!(
-            (d.artists.as_deref(), d.stream_client.as_str()),
-            (Some("Portishead"), "VISIONOS")
-        );
+        assert_eq!((d.video_id.as_str(), d.title, d.is_video), (*id, None, Some(false)), "the row stays");
+        assert_eq!(d.stream_client, "VISIONOS");
     }
-    assert_eq!(count(&log, "search"), 2, "{log:?}");
-    assert_eq!(count(&log, "VISIONOS alb123abcXY"), 1 + SECOND_CHANCES + 1, "{log:?}");
+    assert_eq!(count(&log, "search"), 2 * 2, "{log:?}");
+    assert_eq!(count(&log, "VISIONOS alb123abcXY"), 1 + SECOND_CHANCES, "{log:?}");
     assert_eq!(count(&log, "VISIONOS alb456abcXY"), 1, "{log:?}");
-    assert_eq!(count(&log, "new visitor"), VISITOR_REFRESHES, "{log:?}");
+    assert_eq!(count(&log, "new visitor"), SECOND_CHANCES, "{log:?}");
 }
 
 /// The uploads refused too: the listener's trouble, not the album tracks'. Said so, and the next
@@ -273,5 +269,5 @@ fn uploads_refused_as_well_are_not_searched_for_again_and_again() {
     for d in got {
         assert!(matches!(d, Err(ResolveError::Refused(_))), "{:?}", d.err());
     }
-    assert_eq!((count(&log, "search"), count(&log, "VISIONOS upl")), (1, 1), "{log:?}");
+    assert_eq!((count(&log, "search"), count(&log, "VISIONOS upl")), (2, 1), "{log:?}");
 }

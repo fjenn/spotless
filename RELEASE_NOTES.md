@@ -1,3 +1,21 @@
+## Spotless 1.0.12
+
+Mac, iPhone, Android, Windows and Linux:
+
+- Importing from Spotify starts right away again. Since 1.0.11, where YouTube asks "confirm you're not a bot", Spotless could put the import off for an hour each time it was opened, before you had played anything.
+
+Mac, Windows and Linux:
+
+- The "Playback isn't working right now. A Spotless update may fix it" banner no longer shows when YouTube only wants you to sign in, which an update can't change. The song you play says so instead.
+
+## Spotless 1.0.11
+
+Mac, iPhone, Android, Windows and Linux:
+
+- Songs from albums that never played ("HTTP 403" for every one of them, while videos and an artist's own uploads did) play again. YouTube cuts these files short for some listeners: Spotless now asks for them in a way that isn't cut short, else takes the same song's stream, and as a last resort plays another upload of the same song, the artist's own first. The song keeps its title, cover and place in your queue.
+- Downloads: one song YouTube won't hand over no longer keeps a whole playlist on "Downloading". The others go first, a song that can't be had is left out so the playlist finishes without it, and it is tried again later.
+- Search: after a handful of searches YouTube could stop answering for a while, and Spotless kept asking, which made it last longer. It now asks far less, and picks up by itself as soon as YouTube answers again.
+
 ## Spotless 1.0.10
 
 Mac, iPhone, Android, Windows and Linux:

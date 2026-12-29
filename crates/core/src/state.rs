@@ -1416,13 +1416,15 @@ impl AppState {
         let resolved = crate::audioproxy::WANT_HEAD
             .scope(
                 true,
-                self.orchestrator.resolve(video_id, is_upload, self.quality(), &self.disabled_clients()),
+                self.orchestrator.play(video_id, is_upload, self.quality(), &self.disabled_clients(), false),
             )
             .await;
         // A refusal holds the hints and the lookahead back; a working resolve lets them go.
         crate::firstaudio::note_resolve(resolved.as_ref().err().map(ResolveError::is_transient));
         self.keep_anon_visitor();
-        let data = resolved?;
+        let (data, own) = resolved?;
+        // Nor another upload standing in for the song: a download reads this cache too.
+        //
         // Never cache rustypipe URLs: googlevideo serves them only for bounded-Range requests,
         // which mpv doesn't send → LOADING_FAILED(-13). Caching one poisons the videoId for ~6h.
         //
@@ -1431,7 +1433,7 @@ impl AppState {
         //
         // Nor a live playlist (#424): the broadcast it describes can end and the recording take
         // its videoId within the cache window, and a replay then needs a real `/player` answer.
-        if data.stream_client != "rustypipe" && !is_upload && !data.live {
+        if own && data.stream_client != "rustypipe" && !is_upload && !data.live {
             self.db.put_stream(
                 video_id,
                 &crate::db::CachedStream {

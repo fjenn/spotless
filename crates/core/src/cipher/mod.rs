@@ -42,6 +42,9 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(15);
 /// KI-12). The retry is cheap: `player.js` is disk-cached for six hours and the registry fetch
 /// behind it is rate-limited to one per `REFRESH_COOLDOWN`.
 const UNKNOWN_PLAYER_RETRY: Duration = Duration::from_secs(15 * 60);
+/// How long an analysis stands once its webview is gone (idle). YouTube stops taking a player
+/// after about two weeks, and the app can stay open for longer.
+const ANALYSIS_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// Discovery/validation (context/05): prove the injected exports actually WORK before the
 /// orchestrator commits to this player, by running each on a sample input.
@@ -64,6 +67,15 @@ const DISCOVERY_JS: &str = r#"(function(){
 struct Inner {
     bridge: Option<Bridge>,
     sts: Option<i32>,
+    /// The player `sts` is from. A link is deciphered with this one and no other: YouTube makes it
+    /// for the `sts` the request named, and answers 403 to one deciphered with another player.
+    /// Asking for the current player again at that point is how the first songs after a start
+    /// failed on every web client while a rollout had two of them going round.
+    hash: Option<String>,
+    analyzed_at: Option<Instant>,
+    /// A deciphered link was refused: the next STS comes from a fresh analysis, also when a link
+    /// made before that was deciphered meanwhile.
+    refused: bool,
     built_epoch: u64,
     n_available: bool,
     /// Whether an `_cipherSigFunc` export exists (i.e. a sig function name was found). When false,
@@ -93,13 +105,15 @@ impl Inner {
         if !self.analyzed || self.built_epoch != epoch {
             return true;
         }
-        // A missing player config is not a permanent verdict, only the answer the registries had
-        // at the time. Re-ask, or this process never deciphers again (see UNKNOWN_PLAYER_RETRY).
-        if self.unknown_player_at.is_some_and(|t| t.elapsed() >= UNKNOWN_PLAYER_RETRY) {
-            return true;
-        }
         if !want_bridge {
-            return false; // STS is already in hand; no web process needed to hand it over
+            // Only here can the player change: this is asked before a request, the webview after.
+            //
+            // A missing player config is not a permanent verdict, only the answer the registries
+            // had at the time. Re-ask, or this process never deciphers again (see
+            // UNKNOWN_PLAYER_RETRY).
+            return self.refused
+                || self.unknown_player_at.is_some_and(|t| t.elapsed() >= UNKNOWN_PLAYER_RETRY)
+                || !bridge_ok && self.analyzed_at.is_some_and(|t| t.elapsed() >= ANALYSIS_TTL);
         }
         if !self.discovered {
             return true; // an analysis-only pass got us here — the webview was never built
@@ -237,6 +251,7 @@ impl CipherDeobfuscator {
             let mut inner = self.inner.lock().await;
             inner.analyzed = false; // next ensure_analyzed rebuilds
             inner.discovered = false;
+            inner.refused = true;
             if let Some(b) = inner.bridge.take() {
                 let _ = b.destroy();
             }
@@ -296,19 +311,38 @@ impl CipherDeobfuscator {
     /// and never pay for a web process (see [`Self::prewarm`]).
     async fn ensure_analyzed(&self, want_bridge: bool) -> Result<(), String> {
         let epoch = self.config.config_epoch();
-        {
+        let analyzed = {
             let inner = self.inner.lock().await;
             let bridge_ok = inner.bridge.as_ref().is_some_and(|b| b.exists());
             if !inner.owes_work(epoch, want_bridge, bridge_ok) {
                 return Ok(());
             }
-        }
+            inner.hash.clone().filter(|_| want_bridge)
+        };
         // Fetch player.js and look up its config — the only way in on the 2025+ players.
-        let player = self.fetcher.fetch().await.map_err(|e| e.to_string())?;
-        let cfg = self.config.get(&player.hash);
-        if cfg.is_none() {
-            // Unknown player hash: pull the registries off the hot path. This run cannot decipher,
-            // and `UNKNOWN_PLAYER_RETRY` is what brings us back here once they have published one.
+        let choose = analyzed.is_none();
+        let hash = match analyzed {
+            Some(hash) => hash,
+            None => self.fetcher.current_hash().await.map_err(|e| e.to_string())?,
+        };
+        let mut cfg = self.config.get(&hash);
+        let unknown = cfg.is_none();
+        let known = if unknown && choose { self.config.newest() } else { None };
+        let player = match known {
+            Some((older, c)) => match self.fetcher.fetch(older).await {
+                Ok(p) => {
+                    tracing::info!(hash, using = p.hash, "cipher: no config for this player yet, using the newest known");
+                    cfg = Some(c);
+                    p
+                }
+                Err(_) => self.fetcher.fetch(hash).await.map_err(|e| e.to_string())?,
+            },
+            None => self.fetcher.fetch(hash).await.map_err(|e| e.to_string())?,
+        };
+        let unknown_player_at = unknown.then(Instant::now);
+        if unknown {
+            // Unknown player hash: pull the registries off the hot path. `UNKNOWN_PLAYER_RETRY` is
+            // what brings us back here once they have published one.
             let config = self.config.clone();
             crate::rt::spawn(async move {
                 config.refresh_rate_limited().await;
@@ -329,13 +363,16 @@ impl CipherDeobfuscator {
                 let _ = b.destroy();
             }
             inner.sts = sts;
+            inner.hash = Some(player.hash.clone());
+            inner.analyzed_at = Some(Instant::now());
+            inner.refused = false;
             inner.built_epoch = epoch;
             inner.n_available = false;
             inner.sig_available = false;
             inner.analyzed = true;
             inner.discovered = true; // nothing to discover: no config means no exports to probe
             inner.last_used = None;
-            inner.unknown_player_at = Some(Instant::now());
+            inner.unknown_player_at = unknown_player_at;
             tracing::info!(
                 hash = player.hash,
                 ?sts,
@@ -348,15 +385,26 @@ impl CipherDeobfuscator {
         // Discovery stays unset, so the first decipher call falls through to the build below.
         if !want_bridge {
             let mut inner = self.inner.lock().await;
+            // The same player as before: its webview is still good (and dear on Windows, see
+            // `teardown_if_idle`).
+            if inner.analyzed && inner.built_epoch == epoch && inner.hash.as_ref() == Some(&player.hash) {
+                inner.analyzed_at = Some(Instant::now());
+                inner.refused = false;
+                inner.unknown_player_at = unknown_player_at;
+                return Ok(());
+            }
             if let Some(b) = inner.bridge.take() {
                 let _ = b.destroy(); // player.js rotated or the config epoch moved — it's stale
                 inner.last_used = None;
             }
             inner.sts = sts;
+            inner.hash = Some(player.hash.clone());
+            inner.analyzed_at = Some(Instant::now());
+            inner.refused = false;
             inner.built_epoch = epoch;
             inner.analyzed = true;
             inner.discovered = false;
-            inner.unknown_player_at = None;
+            inner.unknown_player_at = unknown_player_at;
             tracing::info!(hash = player.hash, ?sts, "cipher: analysis complete (no webview)");
             return Ok(());
         }
@@ -400,12 +448,20 @@ impl CipherDeobfuscator {
             inner.last_used = None;
         }
         inner.sts = sts;
+        if inner.hash.as_ref() != Some(&player.hash) {
+            inner.hash = Some(player.hash.clone());
+            inner.analyzed_at = Some(Instant::now());
+        }
         inner.built_epoch = epoch;
         inner.n_available = n_available;
         inner.sig_available = sig_available;
         inner.analyzed = true;
         inner.discovered = true;
-        inner.unknown_player_at = None;
+        if unknown_player_at.is_none() {
+            inner.unknown_player_at = None;
+        } else if inner.unknown_player_at.is_none() {
+            inner.unknown_player_at = unknown_player_at;
+        }
         tracing::info!(sig_available, n_available, "cipher analysis complete");
         Ok(())
     }
@@ -556,12 +612,32 @@ mod tests {
             unknown_player_at: Some(Instant::now() - UNKNOWN_PLAYER_RETRY - Duration::from_secs(1)),
             ..fresh
         };
-        for want_bridge in [false, true] {
-            assert!(
-                expired.owes_work(7, want_bridge, false),
-                "a rotated player must be re-checked, or the process never deciphers again"
-            );
-        }
+        assert!(
+            expired.owes_work(7, false, false),
+            "a rotated player must be re-checked, or the process never deciphers again"
+        );
+        assert!(!expired.owes_work(7, true, false), "but not between a request and its links");
+    }
+
+    /// The STS of a request and the player its links are deciphered with must be the same one, so
+    /// nothing that ends an analysis may do so for a caller that already has its links.
+    #[test]
+    fn only_a_new_request_moves_on_to_another_player() {
+        let ready = || Inner {
+            analyzed: true,
+            discovered: true,
+            sig_available: true,
+            built_epoch: 7,
+            hash: Some("e03ac44d".into()),
+            ..Inner::default()
+        };
+        let refused = Inner { refused: true, ..ready() };
+        assert!(refused.owes_work(7, false, true) && !refused.owes_work(7, true, true));
+
+        let old = Inner { analyzed_at: Instant::now().checked_sub(ANALYSIS_TTL), ..ready() };
+        assert!(old.owes_work(7, false, false), "two weeks later YouTube no longer takes it");
+        assert!(!old.owes_work(7, false, true), "a webview in use is left alone");
+        assert!(!old.owes_work(7, true, true));
     }
 
     /// The expiry must apply only to the unknown-hash verdict. Leaking it into a successful

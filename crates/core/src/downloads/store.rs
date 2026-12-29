@@ -17,7 +17,7 @@ pub fn migrate(conn: &Connection) {
         CREATE TABLE IF NOT EXISTS dl_tracks (
             video_id    TEXT PRIMARY KEY,
             song_json   TEXT NOT NULL,
-            state       TEXT NOT NULL,           -- queued | downloading | done | failed
+            state       TEXT NOT NULL,           -- queued | downloading | done | failed | unavailable
             file        TEXT,                    -- relative to the downloads folder
             art         TEXT,                    -- relative artwork file
             bytes       INTEGER NOT NULL DEFAULT 0,
@@ -268,7 +268,7 @@ pub fn next_jobs(
     }
     let Ok(mut st) = conn.prepare(
         "SELECT t.video_id, t.song_json, t.attempts FROM dl_tracks t
-         WHERE t.state = 'queued' AND t.next_try_at <= ?1
+         WHERE t.state IN ('queued', 'unavailable') AND t.next_try_at <= ?1
          ORDER BY t.queued_at,
              (SELECT MIN(c.added_at * 100000 + m.position) FROM dl_members m
               JOIN dl_collections c ON c.id = m.collection_id WHERE m.video_id = t.video_id),
@@ -317,10 +317,7 @@ pub fn mark_done(conn: &Connection, id: &str, f: &Finished, now: i64) -> rusqlit
 
 /// Count a failure. Returns true when the track is given up on (`failed`).
 pub fn mark_retry(conn: &Connection, id: &str, error: &str, now: i64) -> bool {
-    let attempts: i64 = conn
-        .query_row("SELECT attempts FROM dl_tracks WHERE video_id = ?1", [id], |r| r.get(0))
-        .unwrap_or(0)
-        + 1;
+    let attempts = count(conn, id);
     let (state, next) = match backoff(attempts) {
         Some(wait) => ("queued", now + wait),
         None => ("failed", 0),
@@ -333,6 +330,51 @@ pub fn mark_retry(conn: &Connection, id: &str, error: &str, now: i64) -> bool {
     state == "failed"
 }
 
+/// YouTube says the track can't be had. After [`UNAVAILABLE_AFTER`] such answers it is set aside:
+/// no longer part of what its collections wait for, and asked again once a day. Until 1.0.10 it
+/// went through [`backoff`] like a hiccup, so one removed song kept a whole playlist (and
+/// Android's notification) downloading for 43 minutes after every launch (spotless-publik#9).
+/// Returns true when it is set aside.
+pub fn mark_unavailable(conn: &Connection, id: &str, error: &str, now: i64) -> bool {
+    let attempts = count(conn, id);
+    let aside = attempts >= UNAVAILABLE_AFTER;
+    let next = now + if aside { 24 * 3600 } else { backoff(attempts).unwrap_or(0) };
+    let _ = conn.execute(
+        "UPDATE dl_tracks SET state = ?2, attempts = ?3, next_try_at = ?4, error = ?5
+         WHERE video_id = ?1",
+        params![id, if aside { "unavailable" } else { "queued" }, attempts, next, error],
+    );
+    aside
+}
+
+/// YouTube refused us while it was asked for this track: behind the others, and `failed` when it
+/// goes on. `own`: only this track is refused (age-restricted, signed out), so it waits by itself
+/// and the queue doesn't; otherwise the queue rests, and the track is given hours.
+/// Returns true when it is given up on.
+pub fn mark_refused(conn: &Connection, id: &str, error: &str, own: bool, now: i64) -> bool {
+    let attempts = count(conn, id);
+    let failed = attempts >= if own { OWN_REFUSALS } else { REFUSALS };
+    let next = if failed || !own { 0 } else { now + backoff(attempts).unwrap_or(0) };
+    let _ = conn.execute(
+        "UPDATE dl_tracks SET state = ?2, attempts = ?3, next_try_at = ?4, error = ?5, queued_at = ?6
+         WHERE video_id = ?1",
+        params![id, if failed { "failed" } else { "queued" }, attempts, next, error, now],
+    );
+    failed
+}
+
+const UNAVAILABLE_AFTER: i64 = 3;
+const OWN_REFUSALS: i64 = 4;
+/// With [`Rest`](super::Rest) between them: about four hours.
+const REFUSALS: i64 = 12;
+
+/// The failures of a track with the one just seen.
+fn count(conn: &Connection, id: &str) -> i64 {
+    conn.query_row("SELECT attempts FROM dl_tracks WHERE video_id = ?1", [id], |r| r.get::<_, i64>(0))
+        .unwrap_or(0)
+        + 1
+}
+
 /// Back in line without counting a failure (network gone, metered, app quitting).
 pub fn requeue(conn: &Connection, id: &str) {
     let _ = conn.execute(
@@ -341,17 +383,22 @@ pub fn requeue(conn: &Connection, id: &str) {
     );
 }
 
-/// At launch: what was mid-download resumes from its `.part`; failed tracks get a fresh go.
+/// At launch: what was mid-download resumes from its `.part`; failed tracks get a fresh go. A track
+/// that can't be had keeps its daily turn, or every launch would show its playlist downloading.
 pub fn reset_on_launch(conn: &Connection) {
     let _ = conn.execute("UPDATE dl_tracks SET state = 'queued' WHERE state = 'downloading'", []);
-    retry_failed(conn);
+    let _ = conn.execute(
+        "UPDATE dl_tracks SET state = 'queued', attempts = 0, next_try_at = 0, error = NULL
+         WHERE state = 'failed'",
+        [],
+    );
 }
 
 /// "Retry" (or the network coming back): failed tracks start over with a clean count.
 pub fn retry_failed(conn: &Connection) -> usize {
     conn.execute(
         "UPDATE dl_tracks SET state = 'queued', attempts = 0, next_try_at = 0, error = NULL
-         WHERE state = 'failed'",
+         WHERE state IN ('failed', 'unavailable')",
         [],
     )
     .unwrap_or(0)
@@ -384,7 +431,8 @@ pub fn statuses(conn: &Connection) -> Vec<CollectionStatus> {
              COUNT(m.video_id),
              COALESCE(SUM(t.state = 'done'), 0),
              COALESCE(SUM(t.state = 'failed'), 0),
-             COALESCE(SUM(CASE WHEN t.state = 'done' THEN t.bytes ELSE 0 END), 0)
+             COALESCE(SUM(CASE WHEN t.state = 'done' THEN t.bytes ELSE 0 END), 0),
+             COALESCE(SUM(t.state = 'unavailable'), 0)
          FROM dl_collections c
          LEFT JOIN dl_members m ON m.collection_id = c.id
          LEFT JOIN dl_tracks t ON t.video_id = m.video_id
@@ -393,6 +441,9 @@ pub fn statuses(conn: &Connection) -> Vec<CollectionStatus> {
         return vec![];
     };
     st.query_map([], |r| {
+        // Tracks that can't be had aren't waited for. When there is nothing else, they failed.
+        let (total, aside): (i64, i64) = (r.get(6)?, r.get(10)?);
+        let only = aside == total;
         Ok(CollectionStatus {
             id: r.get(0)?,
             kind: r.get(1)?,
@@ -400,9 +451,9 @@ pub fn statuses(conn: &Connection) -> Vec<CollectionStatus> {
             subtitle: r.get(3)?,
             thumbnail: r.get(4)?,
             added_at: r.get(5)?,
-            total: r.get(6)?,
+            total: if only { total } else { total - aside },
             done: r.get(7)?,
-            failed: r.get(8)?,
+            failed: r.get::<_, i64>(8)? + if only { aside } else { 0 },
             bytes: r.get(9)?,
         })
     })
@@ -497,6 +548,63 @@ mod tests {
         let (q, _) = set_members(&c, "B", &[s("y"), s("z")], 2).unwrap();
         assert_eq!(q, vec!["z"], "y is already stored for A");
         assert_eq!(totals(&c).2, 3);
+    }
+
+    /// spotless-publik#9: one song YouTube won't serve kept a big playlist "Downloading".
+    #[test]
+    fn a_song_that_cant_be_had_doesnt_keep_its_playlist_downloading() {
+        let c = db();
+        upsert_collection(&c, &coll("A", "playlist"), 1).unwrap();
+        set_members(&c, "A", &[s("x"), s("gone")], 1).unwrap();
+        mark_done(&c, "x", &fin("tracks/x.webm"), 5).unwrap();
+        assert!(!mark_unavailable(&c, "gone", "not available", 10));
+        assert!(!mark_unavailable(&c, "gone", "not available", 30));
+        let st = |c: &Connection| {
+            let s = statuses(c).remove(0);
+            (s.total, s.done, s.failed)
+        };
+        assert_eq!(st(&c), (2, 1, 0), "a hiccup is still waited for");
+        assert!(mark_unavailable(&c, "gone", "not available", 100));
+        assert_eq!(st(&c), (1, 1, 0), "set aside: the playlist is done");
+        reset_on_launch(&c);
+        assert_eq!(st(&c), (1, 1, 0), "and stays done at the next launch");
+        let due = |now| next_jobs(&c, now, 5, &HashSet::new()).iter().map(|s| s.video_id.clone()).collect::<Vec<_>>();
+        assert!(due(200).is_empty());
+        assert_eq!(due(100 + 24 * 3600), ["gone"], "asked again a day later");
+        retry_failed(&c);
+        assert_eq!(due(200), ["gone"], "or when Retry is pressed");
+    }
+
+    #[test]
+    fn a_playlist_of_nothing_but_unavailable_songs_failed() {
+        let c = db();
+        upsert_collection(&c, &coll("A", "playlist"), 1).unwrap();
+        set_members(&c, "A", &[s("gone")], 1).unwrap();
+        for _ in 0..3 {
+            mark_unavailable(&c, "gone", "not available", 10);
+        }
+        let s = statuses(&c).remove(0);
+        assert_eq!((s.total, s.done, s.failed), (1, 0, 1));
+    }
+
+    #[test]
+    fn a_refused_song_goes_behind_the_others_and_is_given_up_on() {
+        let c = db();
+        upsert_collection(&c, &coll("A", "playlist"), 1).unwrap();
+        set_members(&c, "A", &[s("adult"), s("y")], 1).unwrap();
+        let due = |now| next_jobs(&c, now, 5, &HashSet::new()).iter().map(|s| s.video_id.clone()).collect::<Vec<_>>();
+        assert_eq!(due(5), ["adult", "y"]);
+        assert!(!mark_refused(&c, "adult", "sign in", false, 10));
+        assert_eq!(due(10), ["y", "adult"], "behind the others");
+        assert!(!mark_refused(&c, "adult", "sign in", true, 10));
+        assert_eq!(due(10), ["y"], "waits by itself while the queue goes on");
+        assert!(!mark_refused(&c, "adult", "sign in", true, 100));
+        assert!(mark_refused(&c, "adult", "sign in", true, 1000), "the fourth refusal is the last");
+        assert_eq!(due(99_999), ["y"]);
+        for i in 1..12 {
+            assert!(!mark_refused(&c, "y", "refused", false, i), "everything is refused: {i}");
+        }
+        assert!(mark_refused(&c, "y", "refused", false, 12), "but not for ever");
     }
 
     #[test]

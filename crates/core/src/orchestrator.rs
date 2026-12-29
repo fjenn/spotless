@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use innertube::{
     find_format, find_video_format, last_hls_segment, pick_hls_audio, pick_hls_variant,
     rustypipe_fallback, AudioQuality, Clients,
-    Format, InnerTube, Live, PlayerResponse, SongItem, StreamingData, YouTubeClient, MAIN_CLIENT,
+    Format, InnerTube, Live, PlayerResponse, StreamingData, VideoDetails, YouTubeClient, MAIN_CLIENT,
     STREAM_FALLBACK_ORDER, UPLOAD_FALLBACK_ORDER,
 };
 use tokio::sync::Mutex;
@@ -171,8 +171,10 @@ pub struct Orchestrator {
     /// When the last fresh visitorData were fetched. Held while one is, so songs refused together
     /// (a tap, its hint, the lookahead) share it.
     visitor_refreshes: Mutex<Vec<Instant>>,
-    /// The artists' own uploads that play where album tracks are refused.
+    /// Other uploads that play where a song itself is refused.
     stand_ins: std::sync::Mutex<stand_in::StandIns>,
+    /// When a song last had to play from its HLS playlist ([`Self::past_the_cut`]).
+    playlist_played: std::sync::Mutex<Option<Instant>>,
 }
 
 const WEB_REMIX_BLACKLIST_TTL: Duration = Duration::from_secs(30 * 60);
@@ -199,10 +201,15 @@ fn claim_heal() -> bool {
 /// never a burst of them. Two, because a fresh one can be refused as well, and a phone has no
 /// PoToken client behind these.
 const VISITOR_REFRESH_EVERY: Duration = Duration::from_secs(10 * 60);
-const VISITOR_REFRESHES: usize = 2;
+///
+/// Four since 2026-12-28: that evening 13 of 48 fresh ones got links cut short, a month before none.
+const VISITOR_REFRESHES: usize = 4;
 
 /// How often one resolve asks a refused anonymous client again as somebody else.
-const SECOND_CHANCES: usize = 2;
+const SECOND_CHANCES: usize = 3;
+/// How long after a song needed its playlist the next ones go to theirs without asking again as
+/// somebody else first.
+const PLAYLIST_FOR: Duration = Duration::from_secs(10 * 60);
 
 /// Who an anonymous request went out as (`InnerTube::sent_as`): over IPv4 only or not, and the
 /// visitorData.
@@ -291,6 +298,7 @@ impl Orchestrator {
             video_failed: Default::default(),
             visitor_refreshes: Default::default(),
             stand_ins: Default::default(),
+            playlist_played: Default::default(),
         }
     }
 
@@ -518,10 +526,10 @@ impl Orchestrator {
             (-1..=last_idx).collect()
         };
 
+        let mut details = main_resp.as_ref().and_then(|r| r.video_details.clone());
         let mut second_chances = if standing_in { 0 } else { SECOND_CHANCES };
-        // The album track whose file was refused, with the watch-history ping of the answer.
-        let mut cut: Option<(SongItem, Option<PlaybackPing>)> = None;
-        let mut stand_in_tried = standing_in;
+        // The first direct client's answer whose file was cut short: its playlist is asked last.
+        let mut cut: Option<(String, PlayerResponse, Format)> = None;
         while let Some(idx) = visit.pop_front() {
             // Set for a client that never logs in: what a refusal is about (`change_asker`).
             let mut anonymous: Option<SentAs> = None;
@@ -603,6 +611,17 @@ impl Orchestrator {
                 }
             };
 
+            if details.is_none() {
+                details = resp.video_details.clone();
+            }
+            // Who the stream's PoToken is for. googlevideo looks (measured 2026-12-28): a
+            // WEB_REMIX link plays with a token for its own song and no other, an anonymous
+            // client's with one for the visitorData that asked. That is not the session's any more
+            // once a refusal changed it, and then every TVHTML5_SIMPLY link answered 403.
+            let pot_for = match &anonymous {
+                Some((_, Some(visitor))) => visitor.clone(),
+                _ => video_id.to_owned(),
+            };
             let Some(streaming) = resp.streaming_data.as_ref() else { continue };
             let Some(expires) = streaming.expires_in_seconds else { continue };
             // A broadcast has no file to pick: its `adaptiveFormats` are segment bases that pass
@@ -648,7 +667,7 @@ impl Orchestrator {
                     if client.is_some_and(|c| c.use_web_po_tokens)
                         || NEEDS_N_TRANSFORM.contains(&key.as_str())
                     {
-                        url = self.sign(url, client, video_id, visitor.as_deref()).await;
+                        url = self.sign(url, client, &pot_for, visitor.as_deref()).await;
                         fn n(u: &str) -> Option<&str> {
                             crate::cipher::n_param_span(u).map(|(a, b)| &u[a..b])
                         }
@@ -710,7 +729,7 @@ impl Orchestrator {
                     || NEEDS_N_TRANSFORM.contains(&key.as_str()));
             crate::firstaudio::mark("resolve:url"); // stream: firstaudio
             if needs_n {
-                url = self.sign(url, client, video_id, visitor.as_deref()).await;
+                url = self.sign(url, client, &pot_for, visitor.as_deref()).await;
                 crate::firstaudio::mark("resolve:sign"); // stream: firstaudio
             }
 
@@ -758,26 +777,65 @@ impl Orchestrator {
                     self.validate_stream(&url, &headers, content_length(format)).await
                 }
             };
+            // Signed in, YouTube may want the token made for the account instead of the song: yt-dlp
+            // makes it so unless the page asks for the song's. Untested here for want of an
+            // account to test with; it costs a signed-in listener a request, and only once refused.
+            let mut valid = valid;
+            if let (true, true, Some(vd)) = (needs_n && valid.is_err(), logged_in, visitor.as_deref()) {
+                for account in self.it.data_sync_id().iter().flat_map(|id| [format!("{id}||"), id.clone()]) {
+                    let bare = url.split("&pot=").next().unwrap_or(&url).to_owned();
+                    let Some(pot) = self.potoken.get_streaming_po_token(&account, vd).await else { break };
+                    let again = with_pot(&bare, &pot);
+                    if self.validate_stream(&again, &headers, content_length(format)).await.is_ok() {
+                        tracing::info!(video_id, client = %key, "stream plays with the account's token");
+                        (url, valid) = (again, Ok(()));
+                        break;
+                    }
+                }
+            }
+            #[cfg(debug_assertions)]
+            let valid = if refused_for_test("SPOTLESS_REFUSE", video_id)
+                || (needs_n || anonymous.is_some()) && refused_for_test("SPOTLESS_CUT", video_id)
+            {
+                Err("HTTP 403".to_owned())
+            } else {
+                valid
+            };
             if let Err(why) = &valid {
                 notes.push(format!("{key}: stream probe {why}"));
-                if why == "HTTP 403" && cut.is_none() && !is_upload && !standing_in {
-                    let about = |r: &PlayerResponse| stand_in::album_track(video_id, r.video_details.as_ref());
-                    cut = main_resp.as_ref().and_then(about).or_else(|| about(&resp)).map(|song| {
-                        (song, main_ping.clone().or_else(|| playback_ping(&resp, &key)))
-                    });
+                // The song before this one needed its playlist: so will this one.
+                if anonymous.is_some() && why == "HTTP 403" && !needs_n {
+                    let lately = |t: Instant| t.elapsed() < PLAYLIST_FOR;
+                    if self.playlist_played.lock().is_ok_and(|t| t.is_some_and(lately)) {
+                        if let Some(d) = self
+                            .past_the_cut(video_id, quality, &key, &resp, format, audio_config_loudness, &main_resp)
+                            .await
+                        {
+                            return Ok(d);
+                        }
+                    } else if second_chances == 0 && cut.is_none() {
+                        cut = Some((key.clone(), resp.clone(), format.clone()));
+                    }
+                    // Album tracks were refused a moment ago, whoever asked, while other uploads
+                    // played: don't go through all of it again for this one.
+                    if !standing_in && details.as_ref().is_some_and(|d| self.album_tracks_refused(d)) {
+                        cut.get_or_insert_with(|| (key.clone(), resp.clone(), format.clone()));
+                        break;
+                    }
                 }
                 // Links cut short (403 past the opening) go with who asked for them, like a bot
                 // check: the same client hands somebody else whole ones (seen 2026-12-28: VISIONOS
                 // 403 with one visitorData, 206 with the next, same song and address).
-                // Not for an album track while all of those are refused, whoever asks.
-                let hopeless = cut.is_some() && self.album_tracks_refused();
-                if let Some(sent_as) =
-                    anonymous.filter(|_| why == "HTTP 403" && second_chances > 0 && !hopeless)
-                {
-                    if self.change_asker(&sent_as, true).await {
+                if let Some(sent_as) = anonymous.filter(|_| why == "HTTP 403" && second_chances > 0) {
+                    // About the visitorData: every one of 13 that got them over one address got
+                    // them over the other too. The address is only the last thing left to change.
+                    if self.change_asker(&sent_as, false).await || self.change_asker(&sent_as, true).await {
                         second_chances -= 1;
                         visit.push_front(idx);
                         continue;
+                    }
+                    if !needs_n && cut.is_none() {
+                        cut = Some((key.clone(), resp.clone(), format.clone()));
                     }
                 }
             }
@@ -820,38 +878,6 @@ impl Orchestrator {
 
             if needs_n {
                 self.self_heal();
-                continue;
-            }
-            // A direct client's URL needs nothing from us, so a refused tail is YouTube cutting
-            // this listener's files off.
-            let anonymous = client.filter(|c| !c.login_supported && !c.use_web_po_tokens);
-            if let Some(c) = anonymous.filter(|_| valid.is_err_and(|e| e == "HTTP 403")) {
-                match self.past_the_cut(c, video_id, quality, &resp, format).await {
-                    Some((format, url, expires)) => {
-                        let ping = main_ping.clone().or_else(|| playback_ping(&resp, &key));
-                        return Ok(self.build(
-                            video_id,
-                            Some(&format),
-                            url,
-                            expires,
-                            &key,
-                            audio_config_loudness,
-                            &main_resp,
-                            ping,
-                            headers,
-                        ));
-                    }
-                    None => notes.push(format!("{key}: no way past the cut")),
-                }
-                // The song before this one needed the artist's own upload: so will this one.
-                if let Some((song, ping)) =
-                    cut.as_ref().filter(|_| !stand_in_tried && self.album_tracks_refused())
-                {
-                    stand_in_tried = true;
-                    if let Some(d) = self.stand_in(song, quality, disabled).await {
-                        return Ok(played_by(d, song, ping.clone(), &main_resp));
-                    }
-                }
             }
         }
 
@@ -901,18 +927,27 @@ impl Orchestrator {
             tracing::warn!(video_id, "no authenticated client could stream this upload");
             return Err(ResolveError::UploadUnavailable(video_id.to_owned()));
         }
-        if let Some((song, ping)) = cut.as_ref().filter(|_| !stand_in_tried) {
-            if let Some(d) = self.stand_in(song, quality, disabled).await {
-                return Ok(played_by(d, song, ping.clone(), &main_resp));
+        // 6c. Every file was refused, but the HLS playlist of the same answer may play.
+        if let Some((key, resp, format)) = &cut {
+            let playlist = self.past_the_cut(
+                video_id, quality, key, resp, format, audio_config_loudness, &main_resp,
+            );
+            if let Some(d) = playlist.await {
+                if let Ok(mut t) = self.playlist_played.lock() {
+                    *t = Some(Instant::now());
+                }
+                return Ok(d);
             }
-            notes.push("no upload of the artist's own plays".to_owned());
+            notes.push(format!("{key}: its playlist is refused too"));
         }
         if standing_in {
             tracing::info!(video_id, attempts = %notes.join("; "), "no stand-in");
             return Err(nothing_played(video_id, logged_in, login_wanted, reached, verdict));
         }
-        // The other songs play, so this is about this one: the queue moves on.
-        verdict |= cut.is_some() && self.album_tracks_refused();
+        if let Some(d) = details {
+            let ping = main_ping.clone().or_else(|| cut.as_ref().and_then(|(k, r, _)| playback_ping(r, k)));
+            self.was_refused(video_id, d, ping);
+        }
         tracing::info!(video_id, "all InnerTube clients exhausted → rustypipe fallback");
         // The one WARN a failed resolve logs, with every attempt's answer in it.
         let fail = |notes: &[String], e: ResolveError| {
@@ -926,6 +961,10 @@ impl Orchestrator {
             );
             e
         };
+        #[cfg(debug_assertions)]
+        if refused_for_test("SPOTLESS_REFUSE", video_id) {
+            return Err(fail(&notes, nothing_played(video_id, logged_in, login_wanted, true, true)));
+        }
         match rustypipe_fallback::resolve(video_id, prefer_high).await {
             Ok(c) if self.validate_stream(&c.url, &HashMap::new(), Some(c.size)).await.is_err() => {
                 notes.push("rustypipe: URL serves only its first MiB".to_owned());
@@ -968,17 +1007,24 @@ impl Orchestrator {
 
     /// `resp`'s file stops early: googlevideo serves its first mebibyte and answers 403 past it,
     /// and asking as somebody else ([`Self::change_asker`]) did not help or is rationed. The HLS
-    /// playlist of the same answer is not cut off (ytm-rs #90, measured there), so play the song
-    /// from that. The phones have no other client that streams, and on the desktop these are the
-    /// songs whose WEB_REMIX file is capped as well.
+    /// playlist of the same answer is not cut off (whole for 18 of 18 on 2026-12-28), so play the
+    /// song from that. Last, because mpv fetches a playlist itself: no head start, no gapless next.
+    #[allow(clippy::too_many_arguments)]
     async fn past_the_cut(
         &self,
-        client: &YouTubeClient,
         video_id: &str,
         quality: AudioQuality,
+        key: &str,
         resp: &PlayerResponse,
         format: &Format,
-    ) -> Option<(Format, String, i64)> {
+        loudness: Option<f64>,
+        main_resp: &Option<PlayerResponse>,
+    ) -> Option<PlaybackData> {
+        #[cfg(debug_assertions)]
+        if refused_for_test("SPOTLESS_REFUSE", video_id) {
+            return None;
+        }
+        let client = self.clients.get(key)?;
         let headers = stream_headers(Some(client.user_agent.clone()), None, false);
         // mpv fetches the pieces itself, over IPv6 where there is any, and those of a playlist
         // asked for over IPv4 answer 403 there: ask for one that isn't, as for a broadcast.
@@ -1010,7 +1056,21 @@ impl Orchestrator {
         tracing::info!(video_id, "file cut off, playing its HLS playlist");
         // The same sound as the AAC file, so that is what this reports as playing.
         let aac = streaming.adaptive_formats.iter().find(|f| f.itag == 140).unwrap_or(format);
-        Some((aac.clone(), url.to_owned(), streaming.expires_in_seconds?))
+        let ping = main_resp
+            .as_ref()
+            .and_then(|r| playback_ping(r, MAIN_CLIENT))
+            .or_else(|| playback_ping(resp, key));
+        Some(self.build(
+            video_id,
+            Some(aac),
+            url.to_owned(),
+            streaming.expires_in_seconds?,
+            key,
+            loudness,
+            main_resp,
+            ping,
+            headers,
+        ))
     }
 
     /// YouTube refused an anonymous request sent as `sent_as`. It judges the address and the
@@ -1168,19 +1228,20 @@ impl Orchestrator {
         find_video_format(sd, max_height).and_then(|f| f.direct_url()).map(str::to_owned)
     }
 
-    /// `n`-transform, then `&pot=` for a PoToken client (context/05, 06). A step that fails leaves
-    /// the URL as it was, so playback still tries it.
+    /// `n`-transform, then `&pot=` for a PoToken client (context/05, 06), minted for `pot_for`: the
+    /// videoId, or an anonymous client's visitorData. A step that fails leaves the URL as it was, so
+    /// playback still tries it.
     async fn sign(
         &self,
         url: String,
         client: Option<&YouTubeClient>,
-        video_id: &str,
+        pot_for: &str,
         visitor: Option<&str>,
     ) -> String {
         let mut url = self.cipher.transform_n_param_in_url(&url).await;
         if client.is_some_and(|c| c.use_web_po_tokens) {
             if let Some(vd) = visitor {
-                if let Some(pot) = self.potoken.get_streaming_po_token(video_id, vd).await {
+                if let Some(pot) = self.potoken.get_streaming_po_token(pot_for, vd).await {
                     url = with_pot(&url, &pot);
                 }
             }
@@ -1325,25 +1386,12 @@ impl Orchestrator {
     }
 }
 
-/// `d` is an upload's stream, playing for `song`: everything but the sound stays the song's.
-fn played_by(
-    d: PlaybackData,
-    song: &SongItem,
-    ping: Option<PlaybackPing>,
-    main_resp: &Option<PlayerResponse>,
-) -> PlaybackData {
-    let vd = main_resp.as_ref().and_then(|r| r.video_details.as_ref());
-    PlaybackData {
-        video_id: song.video_id.clone(),
-        playback_ping: ping,
-        title: Some(song.title.clone()),
-        artists: Some(song.artists.clone()),
-        duration: vd.and_then(|v| v.length_seconds.clone()),
-        thumbnail: main_resp.as_ref().and_then(best_thumbnail),
-        is_video: vd.and_then(|v| v.is_music_video()),
-        is_episode: vd.and_then(|v| v.is_podcast_episode()),
-        ..d
-    }
+/// `SPOTLESS_REFUSE=id,id` in a debug build: YouTube cuts every link of these songs short, the way
+/// it does for some listeners and never on the machine that has to look into it, and refuses their
+/// playlists as well. `SPOTLESS_CUT`: only the files.
+#[cfg(debug_assertions)]
+fn refused_for_test(which: &str, video_id: &str) -> bool {
+    std::env::var(which).is_ok_and(|ids| ids.split(',').any(|id| id == video_id))
 }
 
 /// A format's byte length, when it reported one. `"0"` (an RSS-feed enclosure, #294) reads as

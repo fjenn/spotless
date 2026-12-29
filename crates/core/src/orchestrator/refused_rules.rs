@@ -189,6 +189,14 @@ fn c6_only_an_upload_stream_is_handed_the_cookie() {
 
 // ── The whole resolve, against a local stand-in ─────────────────────────────────────────────
 
+/// The live tests' JavaScript engine. Only Apple systems bring one; elsewhere the cipher is off.
+fn live_js() -> Option<Arc<dyn crate::js::JsEngine>> {
+    #[cfg(target_vendor = "apple")]
+    return Some(Arc::new(crate::js::InProcEngine::jsc()));
+    #[cfg(not(target_vendor = "apple"))]
+    None
+}
+
 /// Every address that is not 127.0.0.1 goes to a proxy that writes it down and refuses it.
 pub(super) fn offline() -> &'static std::sync::Mutex<Vec<String>> {
     static PROXY: OnceLock<std::sync::Mutex<Vec<String>>> = OnceLock::new();
@@ -506,7 +514,7 @@ fn e2e_refused_whoever_asks_is_bounded() {
     assert!(matches!(got, Err(ResolveError::SignInRequired(_))), "{:?}", got.err());
     let asked = |c: &str| clients(&seen).iter().filter(|x| *x == c).count();
     assert_eq!((asked("VISIONOS"), asked("IOS_PRODUCER")), (1 + SECOND_CHANCES, 1), "{:?}", clients(&seen));
-    assert_eq!(fresh_visitors(&seen), VISITOR_REFRESHES);
+    assert_eq!(fresh_visitors(&seen), SECOND_CHANCES.min(VISITOR_REFRESHES));
 }
 
 /// The second client that needs neither PoToken nor cipher: what a phone has behind VISIONOS.
@@ -518,4 +526,214 @@ fn e2e_ios_producer_plays_what_visionos_will_not() {
         _ => refusal("UNPLAYABLE", "The page needs to be reloaded."),
     });
     assert_eq!(got.unwrap_or_else(|e| panic!("should play: {e:?}")).stream_client, "IOS_PRODUCER");
+}
+
+/// Does googlevideo look at who a stream's PoToken was minted for? One song per client, its link
+/// probed at the end with a token for the song, the session, somebody else, and none; and
+/// TVHTML5_SIMPLY asked as another visitor than its token's. `FA_VISITOR` sets the visitorData.
+///
+/// `cargo test -p encore-core --lib live_token_binding -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn live_token_binding() {
+    let dir = std::env::temp_dir().join(format!("fa-binding-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let boot = InnerTube::new(Session::default(), None).unwrap();
+    let vd = match std::env::var("FA_VISITOR") {
+        Ok(v) => v,
+        Err(_) => boot.fetch_visitor_data().await.unwrap(),
+    };
+    let other = boot.fetch_visitor_data().await.unwrap();
+    let it = InnerTube::new(Session { visitor_data: Some(vd.clone()), ..Session::default() }, None).unwrap();
+    let js = live_js();
+    let cipher = Arc::new(CipherDeobfuscator::new(js, &dir, Arc::new(crate::cipher::PlayerConfigStore::new(&dir))));
+    let db = Arc::new(crate::db::Db::open(&dir.join("b.sqlite")).unwrap());
+    let o = Orchestrator::new(it, Clients::bundled(), cipher, Arc::new(PoTokenGenerator::new(db)));
+    let sts = o.cipher.signature_timestamp().await;
+    let pot = o.potoken.get_session_po_token(&vd).await;
+    if let Some(p) = &pot {
+        let raw = base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, p.trim_end_matches('=')).unwrap();
+        println!("session token: size {}", raw.len() - urlencoding::decode(&vd).unwrap().len() - 14);
+    }
+    for id in ["5oauNlfODxw", "lYBUbBu4W08"] {
+        for (key, visitor) in [("WEB_REMIX", None), ("TVHTML5_SIMPLY", None), ("TVHTML5_SIMPLY", Some(&other))] {
+            o.it.set_anon_visitor_data(visitor.cloned());
+            let c = o.clients.get(key).unwrap();
+            let who = if visitor.is_some() { "asked as another visitor" } else { "asked as itself" };
+            let r = match o.it.player(c, id, None, sts, pot.as_deref()).await {
+                Ok(r) if r.playability_status.is_ok() => r,
+                Ok(r) => {
+                    println!("{id} {key} {who}: {}", playability_note(key, &r.playability_status));
+                    continue;
+                }
+                Err(e) => {
+                    println!("{id} {key} {who}: {e}");
+                    continue;
+                }
+            };
+            let Some(f) = r.streaming_data.as_ref().and_then(|s| find_format(s, AudioQuality::High)) else {
+                println!("{id} {key} {who}: no format");
+                continue;
+            };
+            let Some(url) = o.find_url(f, id).await else {
+                println!("{id} {key} {who}: no url");
+                continue;
+            };
+            let ip = url.split(['?', '&']).find(|p| p.starts_with("ip=")).unwrap_or("").chars().take(9).collect::<String>();
+            let before = url.clone();
+            let url = o.cipher.transform_n_param_in_url(&url).await;
+            println!("{id} {key} {who}: {ip} sts {sts:?} n solved {}", before != url);
+            let headers = stream_headers(Some(c.user_agent.clone()), None, false);
+            for (what, ident) in [("song", Some(id)), ("session", Some(&*vd)), ("other song", Some("dQw4w9WgXcQ")), ("other visitor", Some(&*other)), ("none", None)] {
+                let u = match ident {
+                    Some(i) => with_pot(&url, &o.potoken.get_streaming_po_token(i, &vd).await.unwrap_or_default()),
+                    None => url.clone(),
+                };
+                println!("{id} {key} {who}, token for {what}: {:?}", o.validate_stream(&u, &headers, content_length(f)).await);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Which integrity tokens make PoTokens googlevideo takes: `FA_ROUNDS` BotGuard runtimes, the size
+/// each landed on, and whether a WEB_REMIX and a TVHTML5_SIMPLY song play to the end with it. For
+/// re-measuring `botguard::ACCEPTED_MAX_IT`.
+///
+/// `cargo test -p encore-core --lib live_token_classes -- --ignored --nocapture`
+#[tokio::test]
+#[ignore]
+async fn live_token_classes() {
+    let dir = std::env::temp_dir().join(format!("fa-classes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let boot = InnerTube::new(Session::default(), None).unwrap();
+    let vd = boot.fetch_visitor_data().await.unwrap();
+    let it = InnerTube::new(Session { visitor_data: Some(vd.clone()), ..Session::default() }, None).unwrap();
+    let js = live_js();
+    let cipher = Arc::new(CipherDeobfuscator::new(js, &dir, Arc::new(crate::cipher::PlayerConfigStore::new(&dir))));
+    let db = Arc::new(crate::db::Db::open(&dir.join("c.sqlite")).unwrap());
+    let o = Orchestrator::new(it, Clients::bundled(), cipher, Arc::new(PoTokenGenerator::new(db)));
+    let sts = o.cipher.signature_timestamp().await;
+    let rounds = std::env::var("FA_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(8);
+    let id = "5oauNlfODxw";
+    for _ in 0..rounds {
+        let mut bg = match rustypipe_botguard::Botguard::builder().user_agent(crate::http::WEB_UA).init().await {
+            Ok(b) => b,
+            Err(e) => {
+                println!("bootstrap failed: {e}");
+                continue;
+            }
+        };
+        let session = bg.mint_token(&vd).await.unwrap();
+        let probe = bg.mint_token("limusicprobe").await.unwrap();
+        let song = bg.mint_token(id).await.unwrap();
+        let raw = base64::Engine::decode(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+            probe.trim_end_matches('='),
+        )
+        .unwrap();
+        let mut line = format!("size {} ttl {}", raw.len() - 12 - 14, bg.lifetime());
+        for key in ["WEB_REMIX", "TVHTML5_SIMPLY"] {
+            let c = o.clients.get(key).unwrap();
+            let r = o.it.player(c, id, None, sts, Some(&session)).await;
+            let said = match r {
+                Ok(r) if r.playability_status.is_ok() => {
+                    let f = find_format(r.streaming_data.as_ref().unwrap(), AudioQuality::High).unwrap();
+                    let url = o.cipher.transform_n_param_in_url(&o.find_url(f, id).await.unwrap()).await;
+                    let h = stream_headers(Some(c.user_agent.clone()), None, false);
+                    match o.validate_stream(&with_pot(&url, &song), &h, content_length(f)).await {
+                        Ok(()) => "plays".to_owned(),
+                        Err(e) => e,
+                    }
+                }
+                Ok(r) => r.playability_status.status,
+                Err(e) => e.to_string(),
+            };
+            line += &format!(" {key}: {said}");
+        }
+        println!("{line}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Does a token maker that googlevideo turns away get better? Makes fresh ones until one is
+/// refused, then asks again with that one, with a fresh one, and with it once more.
+///
+/// `cargo test -p encore-core --lib live_refused_minter -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn live_refused_minter() {
+    let dir = std::env::temp_dir().join(format!("fa-minter-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let vd = InnerTube::new(Session::default(), None).unwrap().fetch_visitor_data().await.unwrap();
+    let it = InnerTube::new(Session { visitor_data: Some(vd.clone()), ..Session::default() }, None).unwrap();
+    let js = live_js();
+    let cipher = Arc::new(CipherDeobfuscator::new(js, &dir, Arc::new(crate::cipher::PlayerConfigStore::new(&dir))));
+    let fresh = |n: usize| {
+        let db = Arc::new(crate::db::Db::open(&dir.join(format!("m{n}.sqlite"))).unwrap());
+        Orchestrator::new(it.clone(), Clients::bundled(), cipher.clone(), Arc::new(PoTokenGenerator::new(db)))
+    };
+    async fn plays(o: &Orchestrator, vd: &str, id: &str) -> String {
+        let sts = o.cipher.signature_timestamp().await;
+        let pot = o.potoken.get_session_po_token(vd).await;
+        let c = o.clients.get(MAIN_CLIENT).unwrap();
+        let r = match o.it.player(c, id, None, sts, pot.as_deref()).await {
+            Ok(r) if r.playability_status.is_ok() => r,
+            Ok(r) => return r.playability_status.status,
+            Err(e) => return e.to_string(),
+        };
+        let f = find_format(r.streaming_data.as_ref().unwrap(), AudioQuality::High).unwrap();
+        let url = o.sign(o.find_url(f, id).await.unwrap(), Some(c), id, Some(vd)).await;
+        let h = stream_headers(Some(c.user_agent.clone()), None, false);
+        o.validate_stream(&url, &h, content_length(f)).await.map_or_else(|e| e, |_| "plays".into())
+    }
+    let t = Instant::now();
+    let mut n = 0;
+    while t.elapsed() < Duration::from_secs(50) {
+        n += 1;
+        let o = fresh(n);
+        let first = plays(&o, &vd, "5oauNlfODxw").await;
+        if first == "plays" {
+            continue;
+        }
+        println!("maker {n}: {first}");
+        for wait in [2, 10, 20] {
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            println!("  {wait} s later: same maker {} / new session token, same maker {} / a new maker {}",
+                plays(&o, &vd, "lYBUbBu4W08").await,
+                { o.potoken.invalidate_session_token().await; plays(&o, &vd, "OvzJZTkWYoY").await },
+                { n += 1; plays(&fresh(n), &vd, "lYBUbBu4W08").await });
+        }
+        break;
+    }
+    println!("makers tried: {n}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The web client that needs a PoToken still plays after a refusal changed the anonymous
+/// visitorData: its links are signed for whoever asked. Every other client is off here.
+///
+/// `cargo test -p encore-core --lib live_token_client_plays_as_somebody_else -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn live_token_client_plays_as_somebody_else() {
+    let dir = std::env::temp_dir().join(format!("fa-else-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let boot = InnerTube::new(Session::default(), None).unwrap();
+    let (vd, other) = (boot.fetch_visitor_data().await.unwrap(), boot.fetch_visitor_data().await.unwrap());
+    let it = InnerTube::new(Session { visitor_data: Some(vd), ..Session::default() }, None).unwrap();
+    it.set_anon_visitor_data(Some(other));
+    let js = live_js();
+    let config = Arc::new(crate::cipher::PlayerConfigStore::new(&dir));
+    config.refresh_rate_limited().await;
+    let cipher = Arc::new(CipherDeobfuscator::new(js, &dir, config));
+    let db = Arc::new(crate::db::Db::open(&dir.join("e.sqlite")).unwrap());
+    let o = Orchestrator::new(it, Clients::bundled(), cipher, Arc::new(PoTokenGenerator::new(db)));
+    let off: HashSet<String> = [MAIN_CLIENT, "VISIONOS", "IOS_PRODUCER"].map(String::from).into();
+    for id in ["5oauNlfODxw", "lYBUbBu4W08", "OvzJZTkWYoY"] {
+        let got = o.resolve(id, false, AudioQuality::High, &off).await;
+        println!("{id}: {:?}", got.as_ref().map(|d| &d.stream_client));
+        assert_eq!(got.unwrap().stream_client, "TVHTML5_SIMPLY");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
