@@ -576,7 +576,7 @@ class AppModel(val core: CoreClient, prefs: UserDefaults? = defaultPrefs(core)) 
                 scope.launch { tryOrNull { core.madeForYou() }?.let { settings.madeForYou = it } }
             }
             CoreEvent.HomeChanged -> homeSerial += 1
-            is CoreEvent.ImportProgress -> {} // the import screen polls `importStatus` while open
+            is CoreEvent.ImportProgress -> AppHooks.importFlowFollow?.invoke(ev.snapshot, this) // the import screen also polls `importStatus`
             // Spotify keeps one speed for podcasts; music has its own session effects (`effects`).
             // Only an episode's rate is the remembered one.
             is CoreEvent.PlaybackParams -> if (currentIsEpisode) settings.speed = ev.effects.speed

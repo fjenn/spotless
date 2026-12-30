@@ -6,10 +6,14 @@ package app.spotless.screens
 
 import app.spotless.app.AppModel
 import app.spotless.app.MainTest
+import app.spotless.core.CoreEvent
 import app.spotless.core.ImportListPreview
 import app.spotless.core.ImportResult
 import app.spotless.core.ImportRow
+import app.spotless.core.ImportSnapshot
 import app.spotless.core.MockCoreClient
+import app.spotless.design.Metrics
+import app.spotless.shell.chromeHeight
 import kotlinx.coroutines.delay
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -204,6 +208,55 @@ class ImportReviewTests : MainTest() {
         assertTrue(f.cancel(app))
         assertEquals("cancelled", f.snapshot?.phase)
         assertEquals(ImportFlow.Step.done, f.step)
+    }
+
+    // MARK: the bar while the screen is closed
+
+    @Test fun testBarFollowsAHiddenImport() = run {
+        ImportFlow.install()
+        val app = mockApp()
+        val f = ImportFlow.shared
+        val plain = chromeHeight(app)
+        f.link = link
+        f.read(app)
+        f.start(app)
+        assertEquals(ImportFlow.Stage.matching, f.stage)
+        assertEquals("pages end above the bar", plain + ImportBanner.height + Metrics.miniGap, chromeHeight(app))
+
+        // Nobody polls: the events alone bring it to the point where it waits for you.
+        repeat(60) { if (f.stage != ImportFlow.Stage.ready) delay(50) }
+        assertEquals(ImportFlow.Stage.ready, f.stage)
+        assertEquals("Import ready. Tap to finish", ImportBanner.text(f.snapshot))
+        assertEquals("Your Spotify import is ready.", app.toast?.text)
+
+        f.resume(app)
+        assertTrue(app.importOpen)
+        assertEquals(ImportFlow.Step.review, f.step)
+
+        // A Spotify link opened meanwhile doesn't lose the import that waits.
+        f.handle(mapOf("step" to "link"), app)
+        assertEquals(ImportFlow.Stage.ready, f.stage)
+        f.resume(app)
+        assertEquals(ImportFlow.Step.review, f.step)
+
+        // Over while hidden: a message, no bar, and the next opening isn't about this one.
+        app.importOpen = false
+        app.apply(CoreEvent.ImportProgress(f.snapshot!!.copy(phase = "done")))
+        assertNull(f.stage)
+        assertEquals("Your Spotify playlists are in your library.", app.toast?.text)
+        assertEquals(plain, chromeHeight(app))
+        assertEquals(ImportFlow.Step.welcome, f.step)
+        f.resume(app)
+        assertEquals("the message's Open", ImportFlow.Step.done, f.step)
+    }
+
+    @Test fun testBarText() {
+        val s = ImportSnapshot(phase = "matching", total = 0, done = 0, matched = 0, check = 0, missing = 0,
+                               lists = emptyList(), recent = emptyList(), step = listOf(0, 0), results = emptyList())
+        assertEquals("Importing from Spotify", ImportBanner.text(s))
+        assertEquals("Importing 120 of 400", ImportBanner.text(s.copy(total = 400, done = 120)))
+        assertTrue(ImportBanner.text(s.copy(total = 400, done = 120, waitingUntil = 1_760_000_000)).startsWith("Import paused until "))
+        assertEquals("Adding to Your Library", ImportBanner.text(s.copy(phase = "creating")))
     }
 
     @Test fun testResultLines() {

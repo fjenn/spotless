@@ -38,6 +38,7 @@
 	} from './library.svelte';
 	import { hasDownloads, isRowDownloaded, presentFilters, visibleRows, type LibRow } from './libraryItems.svelte';
 	import LibraryCover from './LibraryCover.svelte';
+	import ImportBar from '$lib/import/ImportBar.svelte';
 	import BooksIcon from 'phosphor-svelte/lib/BooksIcon';
 	import SidebarSimpleIcon from 'phosphor-svelte/lib/SidebarSimpleIcon';
 	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
@@ -701,4 +702,7 @@
 			{/each}
 		{/if}
 	</div>
+
+	<!-- 5. A Spotify import that runs, or waits for you -->
+	<ImportBar {collapsed} />
 </section>
