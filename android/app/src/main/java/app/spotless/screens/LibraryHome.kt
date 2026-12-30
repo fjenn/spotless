@@ -464,6 +464,15 @@ fun LibraryView() {
         }
     }
 
+    @Composable
+    fun importLink(modifier: Modifier = Modifier) {
+        Button({ app.importOpen = true }, modifier.testTag("library-import"), style = PressScale()) {
+            Box(Modifier.height(44.dp).padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
+                Text("Import from Spotify", font = Typo.font(14, Typo.Weight.bold), color = Palette.text)
+            }
+        }
+    }
+
     /// A centred 16/700 line and a 14 subdued line; with nothing in the library at all, the white
     /// "Create a playlist" pill (Spotify's empty-library call to action).
     @Composable
@@ -481,6 +490,7 @@ fun LibraryView() {
                 Text("No ${f.lowercase()} yet", font = Typo.font(16, Typo.Weight.bold), textAlign = TextAlign.Center)
                 Text(if (f == "Artists") "Follow artists and they show up here." else if (f == "Podcasts") "Follow shows and they show up here."
                     else "Save ${f.lowercase()} and they show up here.", font = Typo.font(14), color = Palette.subdued, textAlign = TextAlign.Center)
+                if (f == "Playlists") importLink(Modifier.padding(top = Space.s))
             } else {
                 Text("Start your library", font = Typo.font(16, Typo.Weight.bold), textAlign = TextAlign.Center)
                 Text("Make playlists and save music you love.", font = Typo.font(14), color = Palette.subdued, textAlign = TextAlign.Center)
@@ -489,6 +499,7 @@ fun LibraryView() {
                         Text("Create a playlist", font = Typo.font(14, Typo.Weight.bold), color = Color.Black)
                     }
                 }
+                importLink()
             }
         }
     }

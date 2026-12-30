@@ -282,6 +282,7 @@ struct ActionSheet: View {
             return [
                 SheetRow(icon: "music-notes-plus", title: "Playlist", subtitle: "Collect songs and episodes in one list") { reopen(.newPlaylist) },
                 SheetRow(icon: "folder", title: "Folder", subtitle: "Keep related playlists together") { reopen(.newFolder) },
+                SheetRow(icon: "download-simple", title: "Import from Spotify", subtitle: "Playlists, Liked Songs and listening history") { reopenImport(app) },
             ]
         case .episode(let e):
             return episodeSheetRows(app, e)
@@ -319,6 +320,11 @@ struct FittedActionSheet: View {
 /// Picking a row dismisses this sheet; open the next one after the dismissal settles.
 @MainActor func reopenSheet(_ app: AppModel, _ s: SheetSubject) {
     Task { try? await Task.sleep(nanoseconds: 450_000_000); app.sheet = s }
+}
+
+/// The same wait before the Spotify import, which covers the whole screen.
+@MainActor func reopenImport(_ app: AppModel) {
+    Task { try? await Task.sleep(nanoseconds: 450_000_000); app.importOpen = true }
 }
 
 extension ActionSheet {

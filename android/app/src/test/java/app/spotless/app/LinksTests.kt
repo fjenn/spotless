@@ -2,6 +2,7 @@
 // (the hosts the iOS UI tests and screenshots drive).
 package app.spotless.app
 
+import app.spotless.components.sheetRows
 import app.spotless.core.Discography
 import app.spotless.core.MockCoreClient
 import app.spotless.core.MockSyncState
@@ -72,6 +73,12 @@ class LinksTests : MainTest() {
         assertTrue(r.nowPlayingOpen && r.lyricsOpen)
         r.handle("spotless://create", app)
         assertEquals(SheetSubject.Create, app.sheet)
+        val create = app.sheetRows(SheetSubject.Create)
+        assertEquals(listOf("Playlist", "Folder", "Import from Spotify"), create.map { it.title })
+        create.last().action()
+        settle(600)
+        assertTrue("Create opens the Spotify import", app.importOpen)
+        app.importOpen = false
         r.handle("spotless://toast?text=Hello", app)
         assertEquals("Hello", app.toast?.text)
 
