@@ -515,7 +515,7 @@ final class AppModel {
             // A failed rebuild read keeps the mixes you have rather than blanking the page.
             Task { if let c = try? await core.madeForYou() { settings.madeForYou = c } }
         case .homeChanged: homeSerial += 1
-        case .importProgress: break // the import screen polls `importStatus` while open
+        case .importProgress(let s): ImportFlow.shared.follow(s, self) // the import screen also polls `importStatus`
         // Spotify keeps one speed for podcasts; music has its own session effects (`effects`).
         // Only an episode's rate is the remembered one.
         case .playbackParams(let e): if currentIsEpisode { settings.speed = e.speed }

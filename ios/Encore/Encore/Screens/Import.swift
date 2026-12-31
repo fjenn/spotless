@@ -22,12 +22,21 @@ import UniformTypeIdentifiers
 final class ImportFlow {
     static let shared = ImportFlow()
     enum Step { case welcome, link, export, preview, progress, review, check, done }
+    enum Stage { case matching, ready, creating }
 
     var step: Step = .welcome
     var link = ""
     var preview: ImportPreview?
     var picked: Set<Int> = []
-    var snapshot: ImportSnapshot?
+    var snapshot: ImportSnapshot? {
+        didSet {
+            let now: Stage? = switch snapshot?.phase { case "matching": .matching; case "review": .ready; case "creating": .creating; default: nil }
+            if now != stage { stage = now }
+        }
+    }
+    /// Where an import that isn't over is, for the bar above the mini player (`ImportBanner`). Apart
+    /// from `snapshot`, which changes four times a second: every page's bottom inset reads this.
+    private(set) var stage: Stage?
     var error: String?
     var busy = false
     /// `import_create` sent for this job.
@@ -53,6 +62,8 @@ final class ImportFlow {
     /// `import_cancel` in flight (the Cancel button shows a spinner and can't be pressed twice).
     var cancelling = false
     private var polling = false
+    /// The phase the last `import-progress` event gave.
+    private var lastPhase: String?
 
     /// Uncertain first, then not found, then (once asked for) the matched ones.
     var rows: [ImportRow] { ["check", "missing", "matched"].flatMap { tiers[$0] ?? [] } }
@@ -60,7 +71,21 @@ final class ImportFlow {
     func reset() {
         step = .welcome; live = true; link = ""; preview = nil; picked = []; snapshot = nil; error = nil; busy = false; creating = false
         tiers = [:]; rowsLoading = false; settled = [:]; choosing = nil; autoCreate = false; autoCheck = false; cancelling = false
-        guide = false
+        guide = false; lastPhase = nil
+    }
+
+    /// `reset`, but an import that isn't over keeps its bar.
+    func restart() {
+        let s = stage == nil ? nil : snapshot
+        reset()
+        snapshot = s
+    }
+
+    /// How far the matching (or the writing) is, 0...1.
+    var fraction: Double {
+        guard let s = snapshot else { return 0 }
+        if creating || s.phase == "creating", s.step.count == 2, s.step[1] > 0 { return Double(s.step[0]) / Double(s.step[1]) }
+        return s.total > 0 ? Double(s.done) / Double(s.total) : 0
     }
 
     func go(_ s: Step) {
@@ -164,9 +189,44 @@ final class ImportFlow {
         }
     }
 
+    /// `import-progress`: keeps the bar going while this screen is closed, and says once when the
+    /// import needs you or is over.
+    func follow(_ s: ImportSnapshot, _ app: AppModel) {
+        guard live else { return }
+        let changed = s.phase != lastPhase
+        lastPhase = s.phase
+        snapshot = s
+        guard changed, !app.importOpen else { return }
+        // Over while closed: Open shows how it ended, every other way in starts afresh.
+        if stage == nil { reset(); snapshot = s; lastPhase = s.phase }
+        let open: @MainActor () -> Void = { [weak app] in
+            guard let app else { return }
+            Task { await self.resume(app) }
+        }
+        switch s.phase {
+        case "review": app.showToast("Your Spotify import is ready.", action: "Open", run: open)
+        case "done": app.showToast("Your Spotify playlists are in your library.", action: "Open", run: open)
+        case "failed":
+            Haptics.error()
+            app.showToast("The Spotify import stopped. Songs found so far are remembered.", action: "Open", run: open)
+        default: break
+        }
+    }
+
+    /// Opens the screen on the step the import is at (the bar, the messages above).
+    func resume(_ app: AppModel) async {
+        switch snapshot?.phase {
+        case "matching", "creating": step = .progress
+        case "review": if step != .review, step != .check { await openReview(app) }
+        case "done", "failed": step = .done
+        default: break
+        }
+        app.importOpen = true
+    }
+
     /// `encore://import?step=link|export|preview|progress|review|done&link=…` (screenshots, tests).
     func handle(_ params: [String: String], app: AppModel) {
-        reset()
+        restart()
         // encore://import?file=<path>[&step=progress|review|check|done]: the Files-picker path with a known
         // file (simulator end-to-end with a synthetic export; also "Open in Spotless" from Files).
         if let f = params["file"] {
@@ -331,7 +391,8 @@ struct ImportOnboarding: View {
     }
 
     /// Back on the left where there is a way back; a close X on the review summary ("later": the
-    /// matches wait in the core). Everything else ends with its own button.
+    /// matches wait in the core, and the bar above the mini player leads back to them). Everything
+    /// else ends with its own button.
     private var topBar: some View {
         HStack {
             if let b = flow.back {
@@ -341,7 +402,7 @@ struct ImportOnboarding: View {
             }
             Spacer()
             if flow.step == .review {
-                Button { finish(toLibrary: false) } label: { Icon(name: "x", size: 22).frame(width: 44, height: 44) }
+                Button { app.importOfferAnswered(); app.importOpen = false } label: { Icon(name: "x", size: 22).frame(width: 44, height: 44) }
                     .accessibilityLabel("Close")
                     .accessibilityIdentifier("import-close")
             }
@@ -360,7 +421,7 @@ struct ImportOnboarding: View {
             app.router.paths[.library] = []
             Task { await app.library.refresh() }
         }
-        Task { try? await Task.sleep(nanoseconds: 600_000_000); flow.reset() }
+        Task { try? await Task.sleep(nanoseconds: 600_000_000); flow.restart() }
     }
 }
 
@@ -732,11 +793,7 @@ private struct ImportProgressStep: View {
     var body: some View {
         let s = flow.snapshot
         let creating = flow.creating || s?.phase == "creating"
-        let f: Double = {
-            guard let s else { return 0 }
-            if creating, s.step.count == 2, s.step[1] > 0 { return Double(s.step[0]) / Double(s.step[1]) }
-            return s.total > 0 ? Double(s.done) / Double(s.total) : 0
-        }()
+        let f = flow.fraction
         VStack(spacing: 0) {
             Spacer(minLength: Space.xl)
             OnboardHeader(title: creating ? "Adding to Your Library" : "Finding your songs",
@@ -793,6 +850,77 @@ private struct ImportProgressStep: View {
     private func nowLine(_ s: ImportSnapshot?, _ creating: Bool) -> String {
         guard !creating, let r = s?.recent.first else { return "" }
         return "\(r.title) • \(r.artists)"
+    }
+}
+
+// MARK: the bar
+
+/// The import while its screen is closed: a slim bar above the mini player with how far it is, or
+/// that it waits for you. A tap opens the screen again; it goes away when the import ends.
+struct ImportBanner: View {
+    static let height: CGFloat = 44
+    @Environment(AppModel.self) private var app
+    private var flow: ImportFlow { .shared }
+
+    static func text(_ s: ImportSnapshot?) -> String {
+        switch s?.phase {
+        case "matching":
+            guard let s, s.total > 0 else { return "Importing from Spotify" } // a profile's playlists are still being read
+            if let t = s.waitingUntil { return "Import paused until \(Date(timeIntervalSince1970: t).formatted(date: .omitted, time: .shortened))" }
+            return "Importing \(s.done.formatted()) of \(s.total.formatted())"
+        case "review": return "Import ready. Tap to finish"
+        case "creating": return "Adding to Your Library"
+        case "done": return "Import done"
+        default: return "Import stopped"
+        }
+    }
+
+    var body: some View {
+        let ready = flow.stage == .ready
+        HStack(spacing: 0) {
+            Button { Task { await flow.resume(app) } } label: {
+                HStack(spacing: Space.s) {
+                    Icon(name: ready ? "check-circle" : "download-simple", fill: ready, size: 20).foregroundStyle(ready ? Palette.accent : Palette.text)
+                    Text(Self.text(flow.snapshot)).font(Typo.font(13, .bold)).monospacedDigit().lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, Space.m)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+            }
+            .accessibilityHint("Opens the import")
+            .accessibilityIdentifier("import-banner")
+            if ready {
+                // Until you finish it or stop it, a matched import waits.
+                Button { askToStop() } label: { Icon(name: "x", size: 18).frame(width: 44, height: 44).contentShape(Rectangle()) }
+                    .accessibilityLabel("Stop import")
+                    .accessibilityIdentifier("import-banner-stop")
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Palette.text)
+        .frame(height: Self.height)
+        .background(Color(hex: "#2a2a2a"))
+        .overlay(alignment: .bottom) {
+            if !ready {
+                GeometryReader { geo in
+                    Rectangle().fill(Palette.accent).frame(width: geo.size.width * flow.fraction)
+                        .animation(.easeOut(duration: 0.3), value: flow.fraction)
+                }
+                .frame(height: 2)
+                .accessibilityHidden(true)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: Radius.m, style: .continuous))
+    }
+
+    private func askToStop() {
+        let app = app, flow = flow
+        app.confirm = ConfirmRequest(title: "Stop the import?", message: "Songs found so far are remembered.", action: "Stop import") {
+            Task { @MainActor in
+                if await flow.cancel(app) { flow.reset() } else if let e = flow.error { app.fail(e) }
+            }
+        }
     }
 }
 

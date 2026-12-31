@@ -163,11 +163,12 @@ private struct SheetDetents: ViewModifier {
     }
 }
 
-/// Bottom space screens reserve so content scrolls clear of the mini player, the offline bar and
-/// the tab bar.
+/// Bottom space screens reserve so content scrolls clear of the mini player, the offline and
+/// import bars and the tab bar.
 @MainActor func chromeHeight(_ app: AppModel) -> CGFloat {
     Metrics.tabBarHeight + (app.player.hasTrack ? Metrics.miniPlayerHeight + Metrics.miniGap : 0)
         + (app.downloads.offline ? OfflineBanner.height + Metrics.miniGap : 0)
+        + (ImportFlow.shared.stage != nil ? ImportBanner.height + Metrics.miniGap : 0)
 }
 
 struct ChromeInset: ViewModifier {
@@ -190,6 +191,10 @@ struct BottomChrome: View {
                     .padding(.horizontal, Metrics.miniPlayerInset)
                     .transition(Motion.slide(.bottom, fade: true))
             }
+            if ImportFlow.shared.stage != nil {
+                ImportBanner().padding(.horizontal, Metrics.miniPlayerInset)
+                    .transition(Motion.slide(.bottom, fade: true))
+            }
             if app.player.hasTrack {
                 MiniPlayer().padding(.horizontal, Metrics.miniPlayerInset)
                     .transition(Motion.slide(.bottom, fade: true))
@@ -198,6 +203,7 @@ struct BottomChrome: View {
         }
         .animation(Motion.spring, value: app.player.hasTrack)
         .animation(Motion.spring, value: app.downloads.offline)
+        .animation(Motion.spring, value: ImportFlow.shared.stage != nil)
         .onChange(of: app.downloads.offline) { was, now in
             guard was != now else { return }
             // VoiceOver hears the flip either way; the bar itself is the sighted cue.

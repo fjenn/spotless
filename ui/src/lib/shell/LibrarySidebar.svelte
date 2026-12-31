@@ -24,6 +24,8 @@
 	import { isTracksDrag, LIB_MIME, readTrackDrop, setDragItem } from '$lib/dnd';
 	import { resolveTrackDrop } from '$lib/dndTracks';
 	import { toast, toastUndo } from '$lib/kit/toast';
+	import { t } from '$lib/i18n.svelte';
+	import { importFromSpotify } from '$lib/settings/actions';
 	import { shell, toggleLeft, leftPx, leftRail } from './layout.svelte';
 	import {
 		currentSort,
@@ -38,6 +40,7 @@
 	} from './library.svelte';
 	import { hasDownloads, isRowDownloaded, presentFilters, visibleRows, type LibRow } from './libraryItems.svelte';
 	import LibraryCover from './LibraryCover.svelte';
+	import ImportBar from '$lib/import/ImportBar.svelte';
 	import BooksIcon from 'phosphor-svelte/lib/BooksIcon';
 	import SidebarSimpleIcon from 'phosphor-svelte/lib/SidebarSimpleIcon';
 	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
@@ -58,6 +61,7 @@
 	import PlayIcon from 'phosphor-svelte/lib/PlayIcon';
 	import MusicNotesPlusIcon from 'phosphor-svelte/lib/MusicNotesPlusIcon';
 	import FolderSimplePlusIcon from 'phosphor-svelte/lib/FolderSimplePlusIcon';
+	import DownloadSimpleIcon from 'phosphor-svelte/lib/DownloadSimpleIcon';
 
 	let { mode = 'sidebar' }: { mode?: 'sidebar' | 'page' } = $props();
 
@@ -308,9 +312,10 @@
 {#snippet createItems(close: () => void)}
 	{#each [
 		{ icon: MusicNotesPlusIcon, title: 'Playlist', desc: 'Create a playlist with songs or episodes', run: () => createPlaylist([], true, libraryUi.folderPath.at(-1)) },
-		{ icon: FolderSimplePlusIcon, title: 'Folder', desc: 'Organize your playlists', run: () => createFolder(libraryUi.folderPath.at(-1)) }
+		{ icon: FolderSimplePlusIcon, title: 'Folder', desc: 'Organize your playlists', run: () => createFolder(libraryUi.folderPath.at(-1)) },
+		{ icon: DownloadSimpleIcon, title: t('import.title'), desc: t('import.create_desc'), run: importFromSpotify }
 	] as it, i (i)}
-		{#if i === 1}<div class="my-1 h-px bg-white/10"></div>{/if}
+		{#if i}<div class="my-1 h-px bg-white/10"></div>{/if}
 		<button
 			type="button"
 			role="menuitem"
@@ -556,7 +561,10 @@
 				<div class="rounded-lg bg-bg-highlight px-5 py-4">
 					<div class="text-base font-bold text-white">Create your first playlist</div>
 					<div class="mt-2 text-sm text-white">It's easy, we'll help you</div>
-					<button type="button" class="btn-white sm mt-5" onclick={() => createPlaylist()}>Create playlist</button>
+					<div class="mt-5 flex flex-wrap items-center gap-x-4 gap-y-3">
+						<button type="button" class="btn-white sm" onclick={() => createPlaylist()}>Create playlist</button>
+						<button type="button" class="text-sm font-bold text-white hover:underline" onclick={importFromSpotify}>{t('import.title')}</button>
+					</div>
 				</div>
 				<div class="rounded-lg bg-bg-highlight px-5 py-4">
 					<div class="text-base font-bold text-white">Let's find some podcasts to follow</div>
@@ -701,4 +709,7 @@
 			{/each}
 		{/if}
 	</div>
+
+	<!-- 5. A Spotify import that runs, or waits for you -->
+	<ImportBar {collapsed} />
 </section>

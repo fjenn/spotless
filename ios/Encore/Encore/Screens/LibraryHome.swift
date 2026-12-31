@@ -333,6 +333,7 @@ struct LibraryView: View {
                 Text("No \(f.lowercased()) yet").font(Typo.font(16, .bold))
                 Text(f == "Artists" ? "Follow artists and they show up here." : f == "Podcasts" ? "Follow shows and they show up here."
                      : "Save \(f.lowercased()) and they show up here.").font(Typo.font(14)).foregroundStyle(Palette.subdued)
+                if f == "Playlists" { importLink.padding(.top, Space.s) }
             } else {
                 Text("Start your library").font(Typo.font(16, .bold))
                 Text("Make playlists and save music you love.").font(Typo.font(14)).foregroundStyle(Palette.subdued)
@@ -342,11 +343,21 @@ struct LibraryView: View {
                 }
                 .buttonStyle(PressScale())
                 .padding(.top, Space.m)
+                importLink
             }
         }
         .multilineTextAlignment(.center)
         .padding(.horizontal, Space.xxl)
         .padding(.top, 60)
+    }
+
+    private var importLink: some View {
+        Button { app.importOpen = true } label: {
+            Text("Import from Spotify").font(Typo.font(14, .bold)).foregroundStyle(Palette.text)
+                .padding(.horizontal, 24).frame(height: 44)
+        }
+        .buttonStyle(PressScale())
+        .accessibilityIdentifier("library-import")
     }
 
     private func listView(_ list: [LibItem]) -> some View {

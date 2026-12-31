@@ -124,6 +124,8 @@ import app.spotless.screens.EpisodeView
 import app.spotless.screens.FolderView
 import app.spotless.screens.HistoryView
 import app.spotless.screens.HomeView
+import app.spotless.screens.ImportBanner
+import app.spotless.screens.ImportFlow
 import app.spotless.screens.ImportOnboarding
 import app.spotless.screens.LibraryView
 import app.spotless.screens.LinkDeviceSheet
@@ -358,11 +360,12 @@ fun SheetGlass() {
     Box(Modifier.fillMaxSize().material(LocalOverlayBackdrop.current, Material.ultraThin).background(Color(hex = "#1c1c1c").opacity(0.78)))
 }
 
-/// Bottom space screens reserve so content scrolls clear of the mini player, the offline bar and
-/// the tab bar.
+/// Bottom space screens reserve so content scrolls clear of the mini player, the offline and
+/// import bars and the tab bar.
 fun chromeHeight(app: AppModel): Dp =
     Metrics.tabBarHeight + (if (app.player.hasTrack) Metrics.miniPlayerHeight + Metrics.miniGap else 0.dp) +
-        (if (app.downloads.offline) OfflineBanner.height + Metrics.miniGap else 0.dp)
+        (if (app.downloads.offline) OfflineBanner.height + Metrics.miniGap else 0.dp) +
+        (if (ImportFlow.shared.stage != null) ImportBanner.height + Metrics.miniGap else 0.dp)
 
 /// `.chromeInset()`: put it on the content inside the scroll view (the `VStack`). It leaves the
 /// room iOS's `safeAreaInset(edge: .bottom)` does, plus the system navigation bar (the bottom
@@ -391,6 +394,13 @@ fun BottomChrome(modifier: Modifier = Modifier) {
         ) {
             OfflineBanner(offlineMode = app.downloads.snapshot.network.offlineMode,
                 modifier = Modifier.padding(bottom = Metrics.miniGap).padding(horizontal = Metrics.miniPlayerInset))
+        }
+        AnimatedVisibility(
+            ImportFlow.shared.stage != null,
+            enter = Motion.slideIn(Edge.bottom, fade = true) + expandVertically(Motion.spring()),
+            exit = Motion.slideOut(Edge.bottom, fade = true) + shrinkVertically(Motion.spring()),
+        ) {
+            ImportBanner(Modifier.padding(bottom = Metrics.miniGap).padding(horizontal = Metrics.miniPlayerInset))
         }
         AnimatedVisibility(
             app.player.hasTrack,
