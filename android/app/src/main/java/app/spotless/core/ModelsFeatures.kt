@@ -454,6 +454,8 @@ data class ImportSnapshot(
     val lists: List<L>,
     val recent: List<R>,
     val step: List<Int>,
+    /// Resting to stay within YouTube's limits: when it carries on (unix seconds).
+    val waitingUntil: Long? = null,
     val message: String? = null,
     val results: List<ImportResult>,
 ) {

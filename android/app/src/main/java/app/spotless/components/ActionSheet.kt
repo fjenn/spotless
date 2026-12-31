@@ -363,6 +363,7 @@ fun AppModel.sheetRows(subject: SheetSubject): List<SheetRow> {
         SheetSubject.Create -> return listOf(
             SheetRow(icon = "music-notes-plus", title = "Playlist", subtitle = "Collect songs and episodes in one list") { reopenSheet(app, SheetSubject.NewPlaylist) },
             SheetRow(icon = "folder", title = "Folder", subtitle = "Keep related playlists together") { reopenSheet(app, SheetSubject.NewFolder) },
+            SheetRow(icon = "download-simple", title = "Import from Spotify", subtitle = "Playlists, Liked Songs and listening history") { reopenImport(app) },
         )
         is SheetSubject.Episode -> return ComponentHooks.episodeSheetRows?.invoke(app, subject.episode) ?: emptyList()
         is SheetSubject.Show -> return ComponentHooks.showSheetRows?.invoke(app, subject.show) ?: emptyList()
@@ -391,6 +392,11 @@ fun FittedActionSheet(subject: SheetSubject) {
 /** Picking a row dismisses this sheet; open the next one after the dismissal settles. */
 fun reopenSheet(app: AppModel, s: SheetSubject) {
     app.scope.launch { delay(450); app.sheet = s }
+}
+
+/** The same wait before the Spotify import, which covers the whole screen. */
+fun reopenImport(app: AppModel) {
+    app.scope.launch { delay(450); app.importOpen = true }
 }
 
 /** "Go to … radio": the radio page over the current tab (Now Playing closes, playback goes on). */
