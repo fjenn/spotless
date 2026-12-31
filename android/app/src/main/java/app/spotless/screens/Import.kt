@@ -57,6 +57,7 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +65,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -90,6 +92,7 @@ import androidx.compose.ui.unit.dp
 import app.spotless.app.AppEnvironment
 import app.spotless.app.AppHooks
 import app.spotless.app.AppModel
+import app.spotless.app.ConfirmRequest
 import app.spotless.app.CoreActions
 import app.spotless.app.FriendlyError
 import app.spotless.app.LocalAppModel
@@ -110,6 +113,7 @@ import app.spotless.design.ArtImage
 import app.spotless.design.Button
 import app.spotless.design.ButtonRole
 import app.spotless.design.Capsule
+import app.spotless.design.Color
 import app.spotless.design.ConfirmationDialog
 import app.spotless.design.Detent
 import app.spotless.design.DialogButton
@@ -139,6 +143,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import java.text.DateFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -152,6 +157,7 @@ class ImportFlow {
         /// `ImportFlow.shared.handle(params, app:)`. Call once at launch, before any link is handled.
         fun install() {
             AppHooks.importFlowHandle = { params, app -> shared.handle(params, app) }
+            AppHooks.importFlowFollow = { snapshot, app -> shared.follow(snapshot, app) }
         }
 
         /// A list's name as the import shows it (the desktop's `listName`).
@@ -160,12 +166,23 @@ class ImportFlow {
     }
 
     enum class Step { welcome, link, export, preview, progress, review, check, done }
+    enum class Stage { matching, ready, creating }
 
     var step by mutableStateOf(Step.welcome)
     var link by mutableStateOf("")
     var preview by mutableStateOf<ImportPreview?>(null)
     var picked by mutableStateOf<Set<Int>>(emptySet())
     var snapshot by mutableStateOf<ImportSnapshot?>(null)
+    /// Where an import that isn't over is, for the bar above the mini player (`ImportBanner`). Apart
+    /// from `snapshot`, which changes four times a second: every page's bottom inset reads this.
+    val stage: Stage? by derivedStateOf {
+        when (snapshot?.phase) {
+            "matching" -> Stage.matching
+            "review" -> Stage.ready
+            "creating" -> Stage.creating
+            else -> null
+        }
+    }
     var error by mutableStateOf<String?>(null)
     var busy by mutableStateOf(false)
     /// `import_create` sent for this job.
@@ -191,6 +208,8 @@ class ImportFlow {
     /// `import_cancel` in flight (the Cancel button shows a spinner and can't be pressed twice).
     var cancelling by mutableStateOf(false)
     private var polling = false
+    /// The phase the last `import-progress` event gave.
+    private var lastPhase: String? = null
 
     /// Uncertain first, then not found, then (once asked for) the matched ones.
     val rows: List<ImportRow> get() = listOf("check", "missing", "matched").flatMap { tiers[it] ?: emptyList() }
@@ -198,8 +217,23 @@ class ImportFlow {
     fun reset() {
         step = Step.welcome; live = true; link = ""; preview = null; picked = emptySet(); snapshot = null; error = null; busy = false; creating = false
         tiers = emptyMap(); rowsLoading = false; settled = emptyMap(); choosing = null; autoCreate = false; autoCheck = false; cancelling = false
-        guide = false
+        guide = false; lastPhase = null
     }
+
+    /// `reset`, but an import that isn't over keeps its bar.
+    fun restart() {
+        val s = if (stage != null) snapshot else null
+        reset()
+        snapshot = s
+    }
+
+    /// How far the matching (or the writing) is, 0...1.
+    val fraction: Double
+        get() {
+            val s = snapshot ?: return 0.0
+            if ((creating || s.phase == "creating") && s.step.size == 2 && s.step[1] > 0) return s.step[0].toDouble() / s.step[1].toDouble()
+            return if (s.total > 0) s.done.toDouble() / s.total.toDouble() else 0.0
+        }
 
     /// The step change fades (`withAnimation(live ? Motion.spring : nil)`): `ImportOnboarding`
     /// reads `live` for the transition.
@@ -321,9 +355,40 @@ class ImportFlow {
         }
     }
 
+    /// `import-progress`: keeps the bar going while this screen is closed, and says once when the
+    /// import needs you or is over.
+    fun follow(s: ImportSnapshot, app: AppModel) {
+        if (!live) return
+        val changed = s.phase != lastPhase
+        lastPhase = s.phase
+        snapshot = s
+        if (!changed || app.importOpen) return
+        // Over while closed: Open shows how it ended, every other way in starts afresh.
+        if (stage == null) { reset(); snapshot = s; lastPhase = s.phase }
+        val open: () -> Unit = { app.scope.launch { resume(app) } }
+        when (s.phase) {
+            "review" -> app.showToast("Your Spotify import is ready.", action = "Open", run = open)
+            "done" -> app.showToast("Your Spotify playlists are in your library.", action = "Open", run = open)
+            "failed" -> {
+                Haptics.error()
+                app.showToast("The Spotify import stopped. Songs found so far are remembered.", action = "Open", run = open)
+            }
+        }
+    }
+
+    /// Opens the screen on the step the import is at (the bar, the messages above).
+    suspend fun resume(app: AppModel) {
+        when (snapshot?.phase) {
+            "matching", "creating" -> step = Step.progress
+            "review" -> if (step != Step.review && step != Step.check) openReview(app)
+            "done", "failed" -> step = Step.done
+        }
+        app.importOpen = true
+    }
+
     /// `encore://import?step=link|export|preview|progress|review|done&link=…` (screenshots, tests).
     fun handle(params: Map<String, String>, app: AppModel) {
-        reset()
+        restart()
         // encore://import?file=<path>[&step=progress|review|check|done]: the Files-picker path with a known
         // file (emulator end-to-end with a synthetic export; also "Open in Spotless" from Files).
         val f = params["file"]
@@ -474,7 +539,7 @@ fun ImportOnboarding() {
             app.router.paths = app.router.paths + (Tab.library to emptyList())
             app.scope.launch { app.library.refresh() }
         }
-        app.scope.launch { delay(600); flow.reset() }
+        app.scope.launch { delay(600); flow.restart() }
     }
 
     // Android Back follows the back arrow where there is one (elsewhere the cover's own Back closes it).
@@ -484,7 +549,8 @@ fun ImportOnboarding() {
     ForegroundStyle(Palette.text) {
         Column(Modifier.fillMaxSize().background(Palette.base).statusBarsPadding().navigationBarsPadding().imePadding().testTag("import")) {
             // Back on the left where there is a way back; a close X on the review summary ("later": the
-            // matches wait in the core). Everything else ends with its own button.
+            // matches wait in the core, and the bar above the mini player leads back to them).
+            // Everything else ends with its own button.
             Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = Space.s), verticalAlignment = Alignment.CenterVertically) {
                 if (back != null) {
                     Button({ flow.go(back) }, Modifier.semantics { contentDescription = "Back" }.testTag("import-back")) {
@@ -493,7 +559,7 @@ fun ImportOnboarding() {
                 }
                 Spacer(Modifier.weight(1f))
                 if (flow.step == ImportFlow.Step.review) {
-                    Button({ finish(toLibrary = false) }, Modifier.semantics { contentDescription = "Close" }.testTag("import-close")) {
+                    Button({ app.importOfferAnswered(); app.importOpen = false }, Modifier.semantics { contentDescription = "Close" }.testTag("import-close")) {
                         Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { Icon("x", size = 22.dp) }
                     }
                 }
@@ -862,11 +928,7 @@ private fun ImportProgressStep(flow: ImportFlow) {
 
     val s = flow.snapshot
     val creating = flow.creating || s?.phase == "creating"
-    val f: Double = run {
-        if (s == null) return@run 0.0
-        if (creating && s.step.size == 2 && s.step[1] > 0) return@run s.step[0].toDouble() / s.step[1].toDouble()
-        if (s.total > 0) s.done.toDouble() / s.total.toDouble() else 0.0
-    }
+    val f = flow.fraction
     /// The last song found, so the screen visibly moves.
     val nowLine = s?.recent?.firstOrNull()?.takeIf { !creating }?.let { "${it.title} • ${it.artists}" } ?: ""
     val shown by animateFloatAsState(f.toFloat(), if (flow.live) easeOut(0.3) else snap(), label = "import-ring")
@@ -912,6 +974,67 @@ private fun ImportProgressStep(flow: ImportFlow) {
             DialogButton("Keep going", ButtonRole.cancel),
         ))
     LaunchedEffect(Unit) { flow.poll(app) }
+}
+
+// MARK: the bar
+
+/// The import while its screen is closed: a slim bar above the mini player with how far it is, or
+/// that it waits for you. A tap opens the screen again; it goes away when the import ends.
+@Composable
+fun ImportBanner(modifier: Modifier = Modifier) {
+    val app = LocalAppModel.current
+    val flow = ImportFlow.shared
+    val ready = flow.stage == ImportFlow.Stage.ready
+    val shown by animateFloatAsState(flow.fraction.toFloat(), easeOut(0.3), label = "import-bar")
+
+    fun askToStop() {
+        app.confirm = ConfirmRequest(title = "Stop the import?", message = "Songs found so far are remembered.", action = "Stop import") {
+            app.scope.launch {
+                if (flow.cancel(app)) flow.reset() else flow.error?.let { app.fail(it) }
+            }
+        }
+    }
+
+    ForegroundStyle(Palette.text) {
+        Row(
+            modifier.fillMaxWidth().height(ImportBanner.height).clip(RoundedRectangle(Radius.m)).background(Color(hex = "#2a2a2a"))
+                .drawBehind {
+                    val line = 2.dp.toPx()
+                    if (!ready) drawRect(Palette.accent, Offset(0f, size.height - line), Size(size.width * shown.coerceIn(0f, 1f), line))
+                },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Button({ app.scope.launch { flow.resume(app) } }, Modifier.weight(1f).testTag("import-banner")) {
+                Row(Modifier.fillMaxSize().padding(horizontal = Space.m), horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(if (ready) "check-circle" else "download-simple", fill = ready, size = 20.dp, tint = if (ready) Palette.accent else Palette.text)
+                    Text(ImportBanner.text(flow.snapshot), Modifier.weight(1f), font = Typo.font(13, Typo.Weight.bold).monospacedDigit(), lineLimit = 1)
+                }
+            }
+            if (ready) {
+                // Until you finish it or stop it, a matched import waits.
+                Button({ askToStop() }, Modifier.semantics { contentDescription = "Stop import" }.testTag("import-banner-stop")) {
+                    Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { Icon("x", size = 18.dp) }
+                }
+            }
+        }
+    }
+}
+
+object ImportBanner {
+    val height: Dp = 44.dp
+
+    fun text(s: ImportSnapshot?): String = when (s?.phase) {
+        "matching" -> {
+            val until = s.waitingUntil
+            if (s.total == 0) "Importing from Spotify" // a profile's playlists are still being read
+            else if (until != null) "Import paused until ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(until * 1000))}"
+            else "Importing ${s.done.formatted()} of ${s.total.formatted()}"
+        }
+        "review" -> "Import ready. Tap to finish"
+        "creating" -> "Adding to Your Library"
+        "done" -> "Import done"
+        else -> "Import stopped"
+    }
 }
 
 // MARK: done

@@ -7,6 +7,7 @@ package app.spotless.app
 
 import app.spotless.core.CoreClient
 import app.spotless.core.CoreEvent
+import app.spotless.core.ImportSnapshot
 import app.spotless.core.SongItem
 import java.net.HttpCookie
 
@@ -28,6 +29,8 @@ object AppHooks {
     @Volatile var audioTrace: ((String) -> Unit)? = null
     // Screens agent, SpotifyImport: `ImportFlow.shared.handle(params, app:)`.
     @Volatile var importFlowHandle: ((Map<String, String>, AppModel) -> Unit)? = null
+    // Screens agent, SpotifyImport: `ImportFlow.shared.follow(snapshot, app:)`.
+    @Volatile var importFlowFollow: ((ImportSnapshot, AppModel) -> Unit)? = null
     // Components agent, ShareSheet: `ShareSheet.present(.song(s), app:)`.
     @Volatile var shareSong: ((SongItem, AppModel) -> Unit)? = null
     // Playback agent, DebugAudio: `DebugAudio.Action(rawValue:)` + `DebugAudio.fire`; true when the name was one.

@@ -15,6 +15,7 @@ class SnapshotCase: XCTestCase {
     override func setUp() async throws {
         try await super.setUp()
         ArtworkCache.stubbed = true
+        ImportFlow.shared.reset() // a test before this one may have left an import running
         UIView.setAnimationsEnabled(false)
         app = AppModel(core: MockCoreClient(bundle: Bundle(for: AppModel.self)))
         await app.start()

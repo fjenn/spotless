@@ -138,6 +138,57 @@ final class ImportReviewTests: SnapshotCase {
         })
     }
 
+    // MARK: the bar while the screen is closed
+
+    func testBarFollowsAHiddenImport() async {
+        let f = ImportFlow.shared
+        let plain = chromeHeight(app)
+        f.link = "https://open.spotify.com/user/alex"
+        await f.read(app)
+        await f.start(app)
+        XCTAssertEqual(f.stage, .matching)
+        XCTAssertEqual(chromeHeight(app), plain + ImportBanner.height + Metrics.miniGap, "pages end above the bar")
+
+        // Nobody polls: the events alone bring it to the point where it waits for you.
+        for _ in 0..<60 where f.stage != .ready { try? await Task.sleep(nanoseconds: 100_000_000) }
+        XCTAssertEqual(f.stage, .ready)
+        XCTAssertEqual(ImportBanner.text(f.snapshot), "Import ready. Tap to finish")
+        XCTAssertEqual(app.toast?.text, "Your Spotify import is ready.")
+
+        await f.resume(app)
+        XCTAssertTrue(app.importOpen)
+        XCTAssertEqual(f.step, .review)
+
+        // A Spotify link opened meanwhile doesn't lose the import that waits.
+        f.handle(["step": "link"], app: app)
+        XCTAssertEqual(f.stage, .ready)
+        await f.resume(app)
+        XCTAssertEqual(f.step, .review)
+
+        // Over while hidden: a message, no bar, and the next opening isn't about this one.
+        app.importOpen = false
+        guard var s = f.snapshot else { return XCTFail("no import snapshot") }
+        s.phase = "done"
+        app.apply(.importProgress(s))
+        XCTAssertNil(f.stage)
+        XCTAssertEqual(app.toast?.text, "Your Spotify playlists are in your library.")
+        XCTAssertEqual(chromeHeight(app), plain)
+        XCTAssertEqual(f.step, .welcome)
+        await f.resume(app)
+        XCTAssertEqual(f.step, .done, "the message's Open")
+    }
+
+    func testBarText() {
+        var s = ImportSnapshot(phase: "matching", total: 0, done: 0, matched: 0, check: 0, missing: 0, lists: [], recent: [], step: [0, 0], results: [])
+        XCTAssertEqual(ImportBanner.text(s), "Importing from Spotify")
+        s.total = 400; s.done = 120
+        XCTAssertEqual(ImportBanner.text(s), "Importing 120 of 400")
+        s.waitingUntil = 1_760_000_000
+        XCTAssertTrue(ImportBanner.text(s).hasPrefix("Import paused until "))
+        s.phase = "creating"
+        XCTAssertEqual(ImportBanner.text(s), "Adding to Your Library")
+    }
+
     func testResultLines() {
         let r = { (added: Int, missing: Int, updated: Bool?) in
             resultLine(ImportResult(kind: "playlist", name: "x", id: "LOCALPLAYLIST:1", local: true, added: added, missing: missing, removed: 0, updated: updated))

@@ -420,6 +420,8 @@ struct ImportSnapshot: Codable {
     var lists: [L]
     var recent: [R]
     var step: [Int]
+    /// Resting to stay within YouTube's limits: when it carries on (unix seconds).
+    var waitingUntil: Double? = nil
     var message: String?
     var results: [ImportResult]
 }
