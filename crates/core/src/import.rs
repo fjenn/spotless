@@ -247,6 +247,17 @@ fn reserve(p: &mut Pacer, now: Instant, gap: Duration) -> Instant {
     at
 }
 
+tokio::task_local! {
+    static OWN_CHECK: ();
+}
+
+/// Resolve without a bot check counting against the import. For the health check at launch: nobody
+/// pressed play yet, and where YouTube checks everyone it would put the import off for an hour at
+/// every start, though searching (all an import does) works there.
+pub(crate) async fn unnoted<F: std::future::Future>(f: F) -> F::Output {
+    OWN_CHECK.scope((), f).await
+}
+
 /// Unix second of the last bot check the player saw, 0 for none.
 static BOT_CHECK_AT: AtomicI64 = AtomicI64::new(0);
 
@@ -257,8 +268,10 @@ static BOT_CHECK_AT: AtomicI64 = AtomicI64::new(0);
 /// too. The reason comes in the app's language; these words cover English, German, Spanish,
 /// Italian, Dutch, French, Portuguese and Russian. The import's own 429/403 check is the guard
 /// that doesn't depend on wording.
+///
+/// Not for what the app asks on its own account ([`unnoted`]).
 pub fn note_playability(reason: Option<&str>) {
-    if reason.is_some_and(is_bot_check) {
+    if reason.is_some_and(is_bot_check) && OWN_CHECK.try_with(|_| ()).is_err() {
         BOT_CHECK_AT.store(now_secs(), Ordering::Relaxed);
     }
 }
@@ -2452,6 +2465,20 @@ mod tests {
         assert!(!is_bot_check("This video is not available in your country"));
         // "both" has "bot" in it; only the word counts.
         assert!(!is_bot_check("Not available on both"));
+    }
+
+    /// The only test that sets `BOT_CHECK_AT`.
+    #[tokio::test]
+    async fn the_apps_own_check_does_not_hold_the_import_back() {
+        const BOT: Option<&str> = Some("Sign in to confirm you\u{2019}re not a bot");
+        unnoted(async {
+            tokio::task::yield_now().await;
+            note_playability(BOT);
+        })
+        .await;
+        assert_eq!(BOT_CHECK_AT.load(Ordering::Relaxed), 0);
+        note_playability(BOT);
+        assert!(BOT_CHECK_AT.swap(0, Ordering::Relaxed) > 0, "a song somebody plays still does");
     }
 }
 

@@ -109,6 +109,27 @@ pub struct Rest {
     until: i64,
 }
 
+/// Is a refusal about one song (age-restricted, or one upload) or about us? About the song while the
+/// others come through: only a second song refused with none finished in between is about us.
+#[derive(Debug, Default)]
+pub struct OneSong {
+    served: bool,
+    refused: Option<String>,
+}
+
+impl OneSong {
+    pub fn served(&mut self) {
+        *self = Self { served: true, refused: None };
+    }
+    /// Is this refusal of `id` its own?
+    pub fn refused(&mut self, id: &str) -> bool {
+        let own = self.served && self.refused.as_deref().is_none_or(|r| r == id);
+        self.served = own;
+        self.refused = Some(id.to_owned());
+        own
+    }
+}
+
 impl Rest {
     /// 1 min, 2 min, 5 min, 10 min, 20 min, then every 30 min.
     pub fn secs(strikes: u32) -> i64 {
@@ -155,6 +176,7 @@ pub struct Manager {
     running: Mutex<HashMap<String, Running>>,
     net: Mutex<NetState>,
     rest: Mutex<Rest>,
+    one_song: Mutex<OneSong>,
     wake: tokio::sync::Notify,
     sync_lock: tokio::sync::Mutex<()>,
 }
@@ -261,6 +283,7 @@ pub fn init(state: Arc<AppState>) {
         running: Mutex::new(HashMap::new()),
         net: Mutex::new(net),
         rest: Mutex::new(Rest::default()),
+        one_song: Mutex::default(),
         wake: tokio::sync::Notify::new(),
         sync_lock: tokio::sync::Mutex::new(()),
     });
@@ -547,6 +570,7 @@ impl Manager {
                     let me = self.clone();
                     crate::rt::spawn(async move { me.prefetch_lyrics(song).await });
                 }
+                self.one_song.lock().unwrap_or_else(|e| e.into_inner()).served();
                 // YouTube served a whole track: back to full speed.
                 if self.net().refused {
                     self.rest.lock().unwrap_or_else(|e| e.into_inner()).served();
@@ -571,10 +595,16 @@ impl Manager {
                 crate::rt::spawn(async move { me.probe_until_back().await });
             }
             Err(fetch::JobError::Refused { sign_in, error }) => {
-                // Not this track's fault and not the network's: back in line uncounted, and
+                // Mostly not this track's fault and not the network's: to the back of the line, and
                 // the queue rests instead of asking again at once (#1).
-                store::requeue(&self.state.db.conn(), &id);
-                let rest = {
+                let own = error != fetch::TOO_MANY && self.one_song.lock().unwrap_or_else(|e| e.into_inner()).refused(&id);
+                if store::mark_refused(&self.state.db.conn(), &id, &error, own, now) {
+                    tracing::warn!(video_id = %id, %error, "downloads: refused every time, given up");
+                    self.emit_changed(vec![], vec![]);
+                }
+                let rest = if own {
+                    None
+                } else {
                     let mut r = self.rest.lock().unwrap_or_else(|e| e.into_inner());
                     r.refused(now).then(|| r.left(now))
                 };
@@ -585,6 +615,13 @@ impl Manager {
                         n.resting = true;
                         n.sign_in = sign_in;
                     });
+                }
+            }
+            Err(fetch::JobError::Unavailable(e)) => {
+                let aside = store::mark_unavailable(&self.state.db.conn(), &id, &e, now);
+                tracing::warn!(video_id = %id, error = %e, aside, "downloads: not available");
+                if aside {
+                    self.emit_changed(vec![], vec![]);
                 }
             }
             Err(fetch::JobError::Failed(e)) => {
@@ -929,6 +966,18 @@ mod tests {
         n.unreachable = false;
         n.online = false;
         assert!(n.offline(), "no network = offline");
+    }
+
+    #[test]
+    fn a_refusal_is_one_songs_own_while_others_come_through() {
+        let mut o = OneSong::default();
+        assert!(!o.refused("a"), "nothing has come through: about us");
+        o.served();
+        assert!(o.refused("a") && o.refused("a"), "the others play, this one never does");
+        assert!(!o.refused("b"), "a second one with none in between: about us");
+        assert!(!o.refused("b"));
+        o.served();
+        assert!(o.refused("b"));
     }
 
     #[test]

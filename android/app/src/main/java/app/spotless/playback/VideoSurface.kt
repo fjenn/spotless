@@ -508,9 +508,7 @@ class VideoStore private constructor() {
                 if (episode == "first") {
                     val show = try { app.core.podcastFollows().firstOrNull() } catch (_: Throwable) { null }
                     if (show != null) eps = try { app.core.podcastShow(show.id, EpisodeSort.newest).episodes } catch (_: Throwable) { emptyList() }
-                } else if (BuildConfig.DEBUG && episode.startsWith("http")) {
-                    // The feed's own file, not its YouTube version: this check has to work without YouTube.
-                    try { app.core.podcastSetYouTubeMatch(false) } catch (_: Throwable) {}
+                } else if (episode.startsWith("http")) {
                     eps = try { app.core.podcastShow(episode, EpisodeSort.newest).episodes } catch (_: Throwable) { emptyList() }
                 } else {
                     try { eps = listOf(app.core.podcastEpisode(episode)) } catch (_: Throwable) {}

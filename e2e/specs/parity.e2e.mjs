@@ -240,7 +240,8 @@ describe('Search', () => {
 		await click(box);
 		await box.setValue(SONG_Q);
 		await browser.keys('Enter');
-		await until(async () => (await browser.execute((t) => (document.querySelector('main')?.innerText ?? '').includes(t), r.songs[0].title)), { timeout: 45_000, msg: 'All results' });
+		// Not `r.songs[0]`: that is YouTube's mixed list, another one at every call, and the page shows the Songs chip's.
+		await until(async () => (await browser.execute(() => (document.querySelector('main')?.innerText ?? '').includes('Blinding Lights'))), { timeout: 45_000, msg: 'All results' });
 		await sleep(1500);
 		await shot('search-all');
 		await search(SONG_Q);
@@ -694,8 +695,11 @@ describe('Pages', () => {
 		await click(await $('main [aria-label^="Play"]'));
 		const resumed = await until(async () => {
 			const s = await playback();
-			return s.now?.videoId === ep.id && s.position > 1 ? s.position : null;
-		}, { timeout: 60_000, msg: 'episode playing again' });
+			return s.now?.videoId === ep.id && s.position > 1;
+		}, { timeout: 60_000, msg: 'episode playing again' }).then(async () => {
+			await sleep(2000); // the moment the player changes over, the position is still the last track's
+			return (await playback()).position;
+		});
 		assert.ok(resumed > 100, `resumed at ${resumed.toFixed(0)}s (saved ${prog.positionSecs.toFixed(0)}s)`);
 		note('podcast (RSS): show, follow, episode plays, resume', `${show.title}: "${ep.title}" resumed at ${resumed.toFixed(0)}s`);
 	});

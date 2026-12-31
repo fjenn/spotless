@@ -35,6 +35,8 @@ pub enum JobError {
     Refused { sign_in: bool, error: String },
     /// Stopped on purpose: removed, paused, metered, offline mode.
     Stopped,
+    /// YouTube says this track can't be had (removed, private, blocked here).
+    Unavailable(String),
     /// This track failed; retry later with backoff.
     Failed(String),
 }
@@ -45,10 +47,13 @@ impl std::fmt::Display for JobError {
             JobError::Network(e) => write!(f, "network: {e}"),
             JobError::Refused { error, .. } => write!(f, "refused: {error}"),
             JobError::Stopped => write!(f, "stopped"),
-            JobError::Failed(e) => write!(f, "{e}"),
+            JobError::Unavailable(e) | JobError::Failed(e) => write!(f, "{e}"),
         }
     }
 }
+
+/// The one refusal that is about us whichever track it came on.
+pub const TOO_MANY: &str = "HTTP 429";
 
 /// What a failed resolve means for the queue. Only "nothing answered" is the network; a refusal
 /// used to be filed there too, which paused the queue as "No internet connection" and then
@@ -60,6 +65,7 @@ pub fn job_error(e: crate::orchestrator::ResolveError) -> JobError {
         R::Unreachable(_) => JobError::Network(error),
         R::Refused(_) => JobError::Refused { sign_in: false, error },
         R::SignInRequired(_) => JobError::Refused { sign_in: true, error },
+        R::AllClientsFailed(_) => JobError::Unavailable(error),
         _ => JobError::Failed(error),
     }
 }
@@ -164,21 +170,13 @@ async fn resolve(state: &AppState, video_id: &str, fresh: bool) -> Result<Source
     } else {
         state.db.evict_stream(video_id);
     }
-    let data = state
+    let (data, _) = state
         .orchestrator
-        .resolve(video_id, false, quality(state), &state.disabled_clients())
+        .play(video_id, false, quality(state), &state.disabled_clients(), true)
         .await
         .map_err(job_error)?;
     if data.live {
         return Err(JobError::Failed("live broadcasts can't be downloaded".into()));
-    }
-    // YouTube cuts this listener's files off, and what is left is a playlist, not a file. Every
-    // other song is in the same place until YouTube takes us for someone else, so the queue rests.
-    if player::is_playlist(&data.stream_url) {
-        return Err(JobError::Refused {
-            sign_in: false,
-            error: crate::orchestrator::REFUSED_MESSAGE.into(),
-        });
     }
     Ok(Source {
         url: data.stream_url,
@@ -332,7 +330,7 @@ where
                 }
             }
             // Too many requests: the server is rate limiting us, whatever the track.
-            429 => return Err(JobError::Refused { sign_in: false, error: "HTTP 429".into() }),
+            429 => return Err(JobError::Refused { sign_in: false, error: TOO_MANY.into() }),
             s => return Err(JobError::Failed(format!("HTTP {s}"))),
         }
         if content_type.is_none() {
@@ -455,7 +453,7 @@ mod tests {
         assert!(matches!(job_error(R::Unreachable(v())), JobError::Network(_)));
         assert!(matches!(job_error(R::Refused(v())), JobError::Refused { sign_in: false, .. }));
         assert!(matches!(job_error(R::SignInRequired(v())), JobError::Refused { sign_in: true, .. }));
-        assert!(matches!(job_error(R::AllClientsFailed(v())), JobError::Failed(_)));
+        assert!(matches!(job_error(R::AllClientsFailed(v())), JobError::Unavailable(_)));
     }
 
     /// A server that answers every request with `status` and an empty body.

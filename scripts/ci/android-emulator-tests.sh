@@ -50,10 +50,6 @@ if [ "$playback" != 0 ]; then
   VERIFY_OUT="$OUT/playback-podcast" scripts/verify-android-playback.sh "${PODCAST_FEED:-https://feeds.npr.org/510289/podcast.xml}" 2>&1 \
     | sed -E 's/^(PASS|FAIL) /\1  podcast/' | tee "$OUT/podcast.txt"
   echo "::endgroup::"
-  # What the app itself said, for a machine whose artifacts can't be reached.
-  echo "::group::the app's log during the podcast"
-  grep -aiE "podcast|PODURL|mpv|stream|error|warn" "$OUT/playback-podcast/encore.log" 2>/dev/null | cut -c1-300 | tail -60
-  echo "::endgroup::"
 fi
 if [ "$playback" != 0 ]; then
   if [ "${PLAYBACK_REQUIRED:-true}" = true ]; then

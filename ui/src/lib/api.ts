@@ -1913,7 +1913,7 @@ export const playbackSkipReasons = (items: SongItem[]) =>
 	invoke<Record<string, SkipReason>>('playback_skip_reasons', { items });
 
 export interface PlaybackHealth {
-	status: 'ok' | 'failed' | 'offline';
+	status: 'ok' | 'failed' | 'offline' | 'sign-in';
 	ok: boolean;
 	/** The client that produced the working stream. */
 	client?: string;

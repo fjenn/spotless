@@ -162,6 +162,15 @@ impl PlayerConfigStore {
         self.entries.read().unwrap().get(hash).cloned()
     }
 
+    /// The newest player there is a config for: what stands in for one YouTube has just started
+    /// handing out and the registries haven't listed yet. YouTube takes links made with a player
+    /// about two weeks old (measured 2026-12-28 beside 20810: 20795 plays, 20772 gets 403).
+    pub fn newest(&self) -> Option<(String, PlayerConfig)> {
+        let entries = self.entries.read().unwrap();
+        let (hash, cfg) = entries.iter().filter(|(_, c)| c.sts.is_some()).max_by_key(|(h, c)| (c.sts, *h))?;
+        Some((hash.clone(), cfg.clone()))
+    }
+
     /// Increments whenever the table changes — the cipher webview watches this to rebuild.
     pub fn config_epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
@@ -242,6 +251,19 @@ mod tests {
 
     const SAMPLE: &str = r#"{"schemaVersion":1,"players":{
         "341562bc":{"sig":"Ii(25,558,INPUT)","nClass":"as","sts":20670,"aliases":["a3fe4c92"]}}}"#;
+
+
+    #[test]
+    fn the_newest_player_stands_in_for_an_unlisted_one() {
+        let dir = std::env::temp_dir().join(format!("spotless-newest-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("cipher_cache")).unwrap();
+        assert!(PlayerConfigStore::new(&dir).newest().is_none(), "nothing known, nothing to use");
+        let table = r#"{"players":{"old":{"sig":"a(1,2,INPUT)","nClass":"x","sts":20795},
+            "new":{"sig":"b(1,2,INPUT)","nClass":"y","sts":20810},"undated":{"sig":"c(1,2,INPUT)","nClass":"z"}}}"#;
+        std::fs::write(dir.join("cipher_cache/player_configs.json"), table).unwrap();
+        assert_eq!(PlayerConfigStore::new(&dir).newest().map(|(h, _)| h).as_deref(), Some("new"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn parses_registry_and_expands_aliases() {
