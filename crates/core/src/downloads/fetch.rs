@@ -6,6 +6,7 @@
 //!    speed and throttles open-ended reads to ~2x realtime; yt-dlp's `http_chunk_size` does the
 //!    same) into `tracks/<name>.part`, resuming from its length after a crash or restart.
 //! 3. A 403/410 mid-way is an expired URL: evict it, re-resolve, carry on from the same byte.
+//!    Only if it is the same stream still ([`stream_tag`]): another quality or format starts over.
 //! 4. Check the length against `Content-Range`, then rename into place. The container is kept
 //!    as served (opus/webm or m4a; mp3 for most RSS): mpv plays it, and EQ and loudness gain are
 //!    mpv filters, so nothing is transcoded.
@@ -186,6 +187,29 @@ async fn resolve(state: &AppState, video_id: &str, fresh: bool) -> Result<Source
     })
 }
 
+/// Which stream the bytes of a `.part` came from, kept next to it: format and length. The same song
+/// can come back as another stream (the download quality changed while the queue was paused, another
+/// client answered), and a file made of two streams skips a part of the song or stops at the seam,
+/// with the length check none the wiser.
+fn stream_tag(itag: i64, total: u64) -> String {
+    format!("{itag} {total}")
+}
+
+fn part_path(tracks: &Path, stem: &str) -> PathBuf {
+    tracks.join(format!("{stem}.part"))
+}
+
+fn tag_path(tracks: &Path, stem: &str) -> PathBuf {
+    tracks.join(format!("{stem}.part.tag"))
+}
+
+/// Delete what is kept of an unfinished download.
+pub fn drop_part(dir: &Path, video_id: &str) {
+    let (tracks, stem) = (dir.join("tracks"), file_stem(video_id));
+    let _ = std::fs::remove_file(part_path(&tracks, &stem));
+    let _ = std::fs::remove_file(tag_path(&tracks, &stem));
+}
+
 /// Is a transport error the network being down, or just this request?
 async fn classify(e: impl std::fmt::Display) -> JobError {
     if crate::http::network_reachable().await {
@@ -236,7 +260,8 @@ pub async fn download(
 }
 
 /// The transfer itself, independent of how the URL was found: bounded `chunk`-sized ranges into
-/// `tracks/<stem>.part` (resumed from its length), `refresh()` once on 403/410 (`None` = can't),
+/// `tracks/<stem>.part` (resumed from its length, if it is of the same stream), `refresh()` once on
+/// 403/410 (`None` = can't),
 /// a 429 is [`JobError::Refused`], then a length check and the rename. Returns `(relative file, bytes, the source used)`.
 pub async fn fetch_to_file<F, Fut>(
     dir: &Path,
@@ -253,8 +278,10 @@ where
 {
     let tracks = dir.join("tracks");
     std::fs::create_dir_all(&tracks).map_err(|e| JobError::Failed(e.to_string()))?;
-    let part = tracks.join(format!("{stem}.part"));
+    let (part, tag) = (part_path(&tracks, stem), tag_path(&tracks, stem));
     let mut refreshed = false;
+    // Bytes from an earlier try, or from before the URL was renewed: theirs is the stream to match.
+    let mut unchecked = true;
     let mut have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
     let mut total: Option<u64> = None;
     let mut content_type: Option<String> = None;
@@ -296,6 +323,19 @@ where
                 {
                     total = Some(t);
                 }
+                if unchecked {
+                    unchecked = false;
+                    let now = stream_tag(src.itag, total.unwrap_or(0));
+                    if have > 0 && std::fs::read_to_string(&tag).ok().as_deref() != Some(now.as_str()) {
+                        tracing::info!(stem, "download: another stream than the one begun, starting over");
+                        let _ = std::fs::remove_file(&part);
+                        have = 0;
+                        total = None;
+                        unchecked = true;
+                        continue;
+                    }
+                    std::fs::write(&tag, now).map_err(|e| JobError::Failed(e.to_string()))?;
+                }
             }
             200 => {
                 // The server ignored the range (some podcast hosts): take the whole body, from 0.
@@ -324,6 +364,8 @@ where
                     Some(fresh) => {
                         tracing::info!(stem, status, "download: stream URL expired, re-resolved");
                         src = fresh?;
+                        total = None;
+                        unchecked = true;
                         continue;
                     }
                     None => return Err(JobError::Failed(format!("HTTP {status}"))),
@@ -380,6 +422,7 @@ where
     }
 
     let total = total.unwrap_or(have);
+    let _ = std::fs::remove_file(&tag);
     if have != total || have == 0 {
         let _ = std::fs::remove_file(&part);
         return Err(JobError::Failed(format!("incomplete: {have} of {total} bytes")));
@@ -487,6 +530,93 @@ mod tests {
         // Any other status is still this track's own failure.
         let r = fetch_to_file(&dir, "x", src(serve("500 Internal Server Error").await), || async { None }, 1024, &p, &never).await;
         assert!(matches!(r, Err(JobError::Failed(_))), "{r:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A server with one file that answers ranges, `403` from byte `expires` on. Answers its URL and
+    /// the first byte of every range asked for.
+    async fn serve_file(body: Vec<u8>, expires: usize) -> (String, Arc<std::sync::Mutex<Vec<usize>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/a", l.local_addr().unwrap());
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                let range = req.split("bytes=").nth(1).and_then(|r| r.lines().next()).unwrap_or("0-");
+                let (from, to) = range.split_once('-').unwrap();
+                let from: usize = from.parse().unwrap();
+                let to = to.parse().unwrap_or(usize::MAX).min(body.len() - 1);
+                log.lock().unwrap().push(from);
+                let head = |status: &str, len: usize, more: String| {
+                    format!("HTTP/1.1 {status}\r\ncontent-length: {len}\r\nconnection: close\r\n{more}\r\n")
+                };
+                if from >= expires {
+                    let _ = s.write_all(head("403 Forbidden", 0, String::new()).as_bytes()).await;
+                } else if from >= body.len() {
+                    let _ = s.write_all(head("416 Range Not Satisfiable", 0, String::new()).as_bytes()).await;
+                } else {
+                    let part = &body[from..=to];
+                    let range = format!("content-range: bytes {from}-{to}/{}\r\n", body.len());
+                    let _ = s.write_all(head("206 Partial Content", part.len(), range).as_bytes()).await;
+                    let _ = s.write_all(part).await;
+                }
+            }
+        });
+        (url, asked)
+    }
+
+    /// The bytes kept of one stream are never finished with another's: the download quality was
+    /// changed while the queue was paused, or another client answered with another format.
+    #[tokio::test]
+    async fn a_download_resumed_from_another_stream_starts_over() {
+        let src = |url: &str, itag| Source { url: url.into(), headers: HashMap::new(), itag, loudness_db: None };
+        let (high, low) = (vec![b'H'; 5000], vec![b'L'; 3000]);
+        let seen = std::sync::atomic::AtomicU64::new(0);
+        let progress = |done: u64, _: u64| seen.store(done, std::sync::atomic::Ordering::SeqCst);
+        let stop_early = || seen.load(std::sync::atomic::Ordering::SeqCst) >= 1000;
+        let never = || false;
+        let dir = std::env::temp_dir().join(format!("encore-dl-mix-{}", std::process::id()));
+        let fresh = || {
+            let _ = std::fs::remove_dir_all(&dir);
+            seen.store(0, std::sync::atomic::Ordering::SeqCst);
+        };
+        let first_letters = |file: &str| {
+            let d = std::fs::read(dir.join(file)).unwrap();
+            (d.len(), d.iter().filter(|b| **b == b'H').count())
+        };
+
+        // Paused, then resumed with the same stream under a new URL: on from the same byte.
+        fresh();
+        let (url, _) = serve_file(high.clone(), usize::MAX).await;
+        let r = fetch_to_file(&dir, "x", src(&url, 251), || async { None }, 1000, &progress, &stop_early).await;
+        assert!(matches!(r, Err(JobError::Stopped)), "{r:?}");
+        let (url, asked) = serve_file(high.clone(), usize::MAX).await;
+        let (file, ..) = fetch_to_file(&dir, "x", src(&url, 251), || async { None }, 1000, &progress, &never).await.unwrap();
+        assert_eq!(first_letters(&file), (5000, 5000));
+        assert_eq!(asked.lock().unwrap()[0], 1000, "what was there is kept");
+
+        // Paused, then resumed with another stream.
+        fresh();
+        let (url, _) = serve_file(high.clone(), usize::MAX).await;
+        let r = fetch_to_file(&dir, "x", src(&url, 251), || async { None }, 1000, &progress, &stop_early).await;
+        assert!(matches!(r, Err(JobError::Stopped)), "{r:?}");
+        let (url, _) = serve_file(low.clone(), usize::MAX).await;
+        let (file, ..) = fetch_to_file(&dir, "x", src(&url, 249), || async { None }, 1000, &progress, &never).await.unwrap();
+        assert_eq!(first_letters(&file), (3000, 0), "resumed: bytes of the other stream in the file");
+
+        // The URL expired half way and the new one is another stream.
+        fresh();
+        let (url, _) = serve_file(high, 2000).await;
+        let (other, _) = serve_file(low, usize::MAX).await;
+        let refresh = || async { Some(Ok(src(&other, 249))) };
+        let (file, ..) = fetch_to_file(&dir, "x", src(&url, 251), refresh, 1000, &progress, &never).await.unwrap();
+        assert_eq!(first_letters(&file), (3000, 0), "re-resolved: bytes of the other stream in the file");
+        let left: Vec<_> = std::fs::read_dir(dir.join("tracks")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left.len(), 1, "only the song is left: {left:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
