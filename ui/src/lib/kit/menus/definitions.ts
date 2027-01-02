@@ -126,15 +126,17 @@ export function trackMenu(songs: SongItem[], ctx: TrackMenuContext = {}): MenuEn
 			icon: VinylRecordIcon,
 			onSelect: () => A.goAlbum(song.album_id!)
 		};
+	// Hidden everywhere, whatever list the menu is in, as on the phones: playback and the greyed
+	// rows know no other kind (`polish/explicit.rs`), so a song hidden for one playlist played on.
 	const hide: MenuEntry | false = !local &&
 		!own && {
 			label: lib.isHidden(song.video_id) ? 'Unhide song' : 'Hide song',
 			icon: EyeSlashIcon,
 			onSelect: async () => {
 				if (lib.isHidden(song.video_id)) {
-					await lib.unhideSong(song.video_id, ctx.playlistId);
+					await lib.unhideSong(song.video_id);
 					toast('Song unhidden');
-				} else toastUndo('Song hidden', await lib.hideSong(song, ctx.playlistId));
+				} else toastUndo('Song hidden', await lib.hideSong(song));
 			}
 		};
 
