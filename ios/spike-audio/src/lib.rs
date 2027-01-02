@@ -754,6 +754,59 @@ pub unsafe extern "C" fn spike_live_start(
     }
 }
 
+/// CI only. Two tones with a 3 s crossfade on the real output: 12 s, then 60 s.
+/// `pause`: also pause 1 s into the fade, and play again 2 s later.
+///
+/// # Safety
+/// Pointers are NUL-terminated strings.
+#[no_mangle]
+pub unsafe extern "C" fn spike_crossfade_start(
+    ao: *const c_char,
+    work: *const c_char,
+    volume: i64,
+    pause: bool,
+) -> bool {
+    let (Some(ao), Some(work)) = (opt_str(ao), opt_str(work)) else { return false };
+    let start = || -> Result<Player, String> {
+        let work = PathBuf::from(&work);
+        std::fs::create_dir_all(&work).map_err(e2s)?;
+        let (a, b) = (work.join("first.wav"), work.join("second.wav"));
+        tone_wav(&a, 12.0)?;
+        tone_wav(&b, 60.0)?;
+        let p = new_player(&work)?;
+        p.raw_mpv().set_property("ao", ao.as_str()).map_err(e2s)?;
+        p.set_volume(volume).map_err(e2s)?;
+        p.set_crossfade(Some(3.0));
+        p.load(a.to_str().unwrap(), &HashMap::new(), None, None, false).map_err(e2s)?;
+        p.play().map_err(e2s)?;
+        p.enqueue(b.to_str().unwrap()).map_err(e2s)?;
+        Ok(p)
+    };
+    match start() {
+        Ok(p) => {
+            *LIVE.lock().unwrap() = Some(p);
+            if pause {
+                std::thread::spawn(|| {
+                    // The fade starts 9 s in, and the position then belongs to the second song.
+                    std::thread::sleep(Duration::from_secs(6));
+                    while spike_live_position() > 5.0 {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                    println!("SPIKE_PAUSE {:?}", LIVE.lock().unwrap().as_ref().map(|p| p.pause()));
+                    std::thread::sleep(Duration::from_secs(2));
+                    println!("SPIKE_PLAY {:?}", LIVE.lock().unwrap().as_ref().map(|p| p.play()));
+                });
+            }
+            true
+        }
+        Err(e) => {
+            println!("spike_crossfade_start: {e}");
+            false
+        }
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn spike_live_position() -> f64 {
     LIVE.lock().unwrap().as_ref().and_then(|p| p.clock()).unwrap_or(-1.0)

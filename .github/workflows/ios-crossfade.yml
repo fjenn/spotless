@@ -1,0 +1,105 @@
+# CI only, not for main: does the next song keep playing on the iPhone simulator once a crossfade is over?
+name: iOS crossfade
+on:
+  push:
+    branches: ["ci/ios-crossfade**"]
+permissions:
+  contents: read
+concurrency:
+  group: ios-crossfade-${{ github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  crossfade:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+      - name: Simulator
+        run: |
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          SIM=$(xcrun simctl list devices available -j | python3 -I -c 'import json,sys
+          d=json.load(sys.stdin)["devices"]
+          p=[(k,x["name"],x["udid"]) for k in sorted(d) if "iOS" in k for x in d[k] if x["name"].startswith("iPhone 1")]
+          p.sort(key=lambda t:(t[1]!="iPhone 17 Pro",))
+          print(p[0][0].split(".")[-1], p[0][1], file=sys.stderr); print(p[0][2])')
+          echo "SIM=$SIM" >> "$GITHUB_ENV"
+          xcrun simctl boot "$SIM"; xcrun simctl bootstatus "$SIM" -b
+      - name: Build
+        run: |
+          cd ios/SpikeAudio && xcodegen generate -q
+          status=0
+          xcodebuild -project SpikeAudio.xcodeproj -scheme SpikeAudio -destination "id=$SIM" -derivedDataPath build build > /tmp/build.log 2>&1 || status=$?
+          [ $status = 0 ] || { grep -E "error" /tmp/build.log | sort -u | head -40; tail -40 /tmp/build.log; }
+          exit $status
+      - name: Crossfade, without and with the guard
+        run: |
+          cd ios/SpikeAudio
+          xcrun simctl install "$SIM" build/Build/Products/Debug-iphonesimulator/SpikeAudio.app
+          for mode in plain pause; do for guard in 0 1; do
+            log=/tmp/$mode-$guard.log
+            (SIMCTL_CHILD_SPIKE_SKIP_SELFTEST=1 SIMCTL_CHILD_SPIKE_CROSSFADE=$mode SIMCTL_CHILD_SPIKE_GUARD=$guard \
+              xcrun simctl launch --console-pty --terminate-running-process "$SIM" app.encore.ios.spike > $log 2>&1 &)
+            sleep 45
+            xcrun simctl terminate "$SIM" app.encore.ios.spike || true
+            echo "::group::$mode guard=$guard"; cut -c1-160 $log; echo "::endgroup::"
+            echo "RESULT $mode guard=$guard last: $(grep -a SPIKE_POS $log | tail -1)"
+          done; done
+  app:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ios-simulator
+          workspaces: ". -> target/ios"
+      - name: libmpv (host, for the bindings build)
+        env:
+          ENCORE_CACHE: ${{ runner.temp }}/encore-cache
+        run: echo "LIBRARY_PATH=$(scripts/macos/fetch-libmpv.sh --arch arm64 | tail -1)" >> "$GITHUB_ENV"
+      - run: scripts/build-ios-core.sh --sim
+      - name: Simulator
+        run: |
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          SIM=$(xcrun simctl list devices available -j | python3 -I -c 'import json,sys
+          d=json.load(sys.stdin)["devices"]
+          p=[(k,x["name"],x["udid"]) for k in sorted(d) if "iOS" in k for x in d[k] if x["name"].startswith("iPhone 1")]
+          p.sort(key=lambda t:(t[1]!="iPhone 17 Pro",))
+          print(p[0][2])')
+          echo "SIM=$SIM" >> "$GITHUB_ENV"
+          xcrun simctl boot "$SIM"; xcrun simctl bootstatus "$SIM" -b
+      - name: Build
+        run: |
+          cd ios/Encore && xcodegen generate -q
+          git diff -- Encore.xcodeproj/project.pbxproj
+          status=0
+          xcodebuild -scheme Encore -destination "id=$SIM" -derivedDataPath build/dd build-for-testing -quiet > /tmp/build.log 2>&1 || status=$?
+          grep -E "error:|AudioSessionGuard|\*\* " /tmp/build.log | sort -u | head -40 || true
+          exit $status
+      - name: Sound plays, in the foreground and in the background
+        run: |
+          LOG=/tmp/playback.log
+          xcrun simctl install "$SIM" ios/Encore/build/dd/Build/Products/Debug-iphonesimulator/Encore.app
+          (xcrun simctl launch --console-pty "$SIM" app.spotlessmusic.ios -volume 0 -traceAudio YES \
+            -videoEpisode https://feeds.npr.org/510289/podcast.xml > "$LOG" 2>&1 &)
+          sleep 45
+          xcrun simctl launch "$SIM" com.apple.Preferences >/dev/null; sleep 20
+          grep -aE "POS " "$LOG" | cut -c1-120 | awk 'NR % 6 == 1'
+          xcrun simctl terminate "$SIM" app.spotlessmusic.ios || true
+          grep -aE "POS .*paused=0 app=foreground" "$LOG" | grep -vq "pos=0.00" || { echo "::error::no sound in the foreground"; exit 1; }
+          grep -aE "POS .*paused=0 app=background" "$LOG" >/dev/null || { echo "::error::no sound in the background"; exit 1; }
+      - name: Tests
+        if: always()
+        run: |
+          cd ios/Encore
+          set -o pipefail
+          xcodebuild test-without-building -scheme Encore -destination "id=$SIM" -derivedDataPath build/dd \
+            -only-testing:EncoreTests/AudioSessionGuardTests -only-testing:EncoreTests/NowPlayingInfoTests \
+            -only-testing:EncoreTests/PolishTests -only-testing:EncoreTests/VideoTests 2>&1 \
+            | grep -E "error:|Executed|\*\* TEST|failed \(|passed \(|crashed" | cut -c1-300

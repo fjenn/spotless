@@ -53,6 +53,8 @@ final class Spike: ObservableObject {
         let ao = env["SPIKE_AO"] ?? "audiounit"
         let volume = Int64(env["SPIKE_VOLUME"] ?? "0") ?? 0
         let skip = env["SPIKE_SKIP_SELFTEST"] == "1"
+        // CI only: the crossfade check, with the app's own AudioSessionGuard on or off.
+        if env["SPIKE_GUARD"] == "1" { AudioSessionGuard.install() }
         // Session before mpv opens its AO (plan 2.3).
         do {
             let s = AVAudioSession.sharedInstance()
@@ -78,6 +80,12 @@ final class Spike: ObservableObject {
                 emit(String(format: "SPIKE_SELFTEST_DONE seconds=%.2f", Date().timeIntervalSince(t0)))
                 DispatchQueue.main.async { self.report = json }
             }
+            if let x = env["SPIKE_CROSSFADE"] {
+                let ok = spike_crossfade_start(ao, caches.appendingPathComponent("fade").path, volume, x == "pause")
+                emit("SPIKE_LIVE_START ok=\(ok) crossfade=\(x) guard=\(env["SPIKE_GUARD"] ?? "0")")
+                self.tick()
+                return
+            }
             let src = url ?? (fixtures + "/a.wav")
             let ok = spike_live_start(src, ao, caches.appendingPathComponent("live").path, volume)
             emit("SPIKE_LIVE_START ok=\(ok) ao=\(ao) volume=\(volume) src=\(url == nil ? "a.wav (loop)" : "url")")
@@ -95,8 +103,8 @@ final class Spike: ObservableObject {
             let raw = spike_live_ao()!
             let ao = String(cString: raw)
             spike_string_free(raw)
-            emit(String(format: "SPIKE_POS wall=%.1f pos=%.3f state=%@ ao=%@",
-                        Date().timeIntervalSince1970, pos, self.state, ao))
+            emit(String(format: "SPIKE_POS wall=%.1f pos=%.3f state=%@ ao=%@ blocked=%d",
+                        Date().timeIntervalSince1970, pos, self.state, ao, AudioSessionGuard.blocked))
             DispatchQueue.main.async { self.position = pos }
         }
         t.resume()

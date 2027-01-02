@@ -13,6 +13,7 @@ char *spike_selftest(const char *fixtures, const char *work, const char *url);
 bool spike_live_start(const char *src, const char *ao, const char *cache, int64_t volume);
 // Playback position in seconds, -1 when nothing is playing.
 double spike_live_position(void);
+bool spike_crossfade_start(const char *ao, const char *work, int64_t volume, bool pause);
 // The AO mpv actually opened ("current-ao"), or "" if none. Free with spike_string_free.
 char *spike_live_ao(void);
 void spike_live_stop(void);
