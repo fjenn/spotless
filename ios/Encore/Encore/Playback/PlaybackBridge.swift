@@ -64,6 +64,7 @@ final class PlaybackBridge {
 
     /// Before the core starts (mpv opens its AudioUnit on the first file, under this session).
     static func configureSession() {
+        AudioSessionGuard.install()
         let s = AVAudioSession.sharedInstance()
         do {
             try s.setCategory(.playback, mode: .default, policy: .longFormAudio)
