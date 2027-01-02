@@ -3393,7 +3393,10 @@ impl AppState {
         if self.restore_prev_context().await {
             return;
         }
-        let i = self.queue.lock().await.current.saturating_sub(1);
+        let i = {
+            let q = self.queue.lock().await;
+            prev_playable_index(&q.items, q.current)
+        };
         self.play_index(i).await;
     }
 
@@ -5236,6 +5239,14 @@ fn next_playable_index(items: &[SongItem], current: usize, repeat: RepeatMode) -
     None
 }
 
+/// The row Previous goes back to: the nearest one above that plays, as [`next_playable_index`] is
+/// for Next. Landing on a row that doesn't play moves forward from it, which is the song Previous
+/// was pressed on. With none above, that song itself, from the top.
+fn prev_playable_index(items: &[SongItem], current: usize) -> usize {
+    let plays = |i: &SongItem| !i.unavailable && !crate::polish::explicit::blocks(i);
+    items.iter().take(current).rposition(plays).unwrap_or(current)
+}
+
 /// The tail of `play_playlist` once the new context's rows are in `q.items` with `q.current` on
 /// the clicked track: shuffle it if asked, then put the carried manual queue (Spotify semantics:
 /// Play next first, then Add to queue) right after the playing track, ahead of the new context.
@@ -5879,7 +5890,7 @@ mod tests {
         cache_horizon, next_playable_index, unshuffle_queue,
         drop_duplicates, enqueue_at, format_duration, freshen, get_url, guest_insert_index,
         history_threshold, is_mix, loudness_gain, merge_radio, next_index, parse_duration_ms,
-        persist_fingerprint, playlist_context, prefer_version, prev_track_title, put_url,
+        persist_fingerprint, playlist_context, prefer_version, prev_playable_index, prev_track_title, put_url,
         queue_fingerprint, radio_seed_for, radio_title, retain_upcoming, pool_earlier, same_shuffled_context,
         shuffle_new_queue,
         shuffle_upcoming, splice_radio_into, swap_version, trim_played, twin_position, unshuffled,
@@ -7303,6 +7314,18 @@ mod tests {
         // A later success clears it.
         assert!(q.mark_unavailable(1, "dead", false));
         assert_eq!(q.next_playable(RepeatMode::Off), Some(1));
+    }
+
+    /// Previous steps over the rows that don't play, as Next does, and restarts the song when
+    /// there is nothing above it.
+    #[test]
+    fn previous_steps_over_unavailable_rows() {
+        let row = |id: &str, unavailable: bool| innertube::SongItem { unavailable, ..song(id, None) };
+        let items = [row("a", false), row("x", true), row("y", true), row("b", false), row("c", false)];
+        assert_eq!(prev_playable_index(&items, 4), 3);
+        assert_eq!(prev_playable_index(&items, 3), 0);
+        assert_eq!(prev_playable_index(&items, 0), 0);
+        assert_eq!(prev_playable_index(&items[1..], 2), 2, "nothing above plays: this song again");
     }
 
     #[test]
