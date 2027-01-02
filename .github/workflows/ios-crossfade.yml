@@ -9,44 +9,6 @@ concurrency:
   group: ios-crossfade-${{ github.ref_name }}
   cancel-in-progress: true
 jobs:
-  crossfade:
-    runs-on: macos-26
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios-sim
-      - name: Simulator
-        run: |
-          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
-          SIM=$(xcrun simctl list devices available -j | python3 -I -c 'import json,sys
-          d=json.load(sys.stdin)["devices"]
-          p=[(k,x["name"],x["udid"]) for k in sorted(d) if "iOS" in k for x in d[k] if x["name"].startswith("iPhone 1")]
-          p.sort(key=lambda t:(t[1]!="iPhone 17 Pro",))
-          print(p[0][0].split(".")[-1], p[0][1], file=sys.stderr); print(p[0][2])')
-          echo "SIM=$SIM" >> "$GITHUB_ENV"
-          xcrun simctl boot "$SIM"; xcrun simctl bootstatus "$SIM" -b
-      - name: Build
-        run: |
-          cd ios/SpikeAudio && xcodegen generate -q
-          status=0
-          xcodebuild -project SpikeAudio.xcodeproj -scheme SpikeAudio -destination "id=$SIM" -derivedDataPath build build > /tmp/build.log 2>&1 || status=$?
-          [ $status = 0 ] || { grep -E "error" /tmp/build.log | sort -u | head -40; tail -40 /tmp/build.log; }
-          exit $status
-      - name: Crossfade, without and with the guard
-        run: |
-          cd ios/SpikeAudio
-          xcrun simctl install "$SIM" build/Build/Products/Debug-iphonesimulator/SpikeAudio.app
-          for mode in plain pause; do for guard in 0 1; do
-            log=/tmp/$mode-$guard.log
-            (SIMCTL_CHILD_SPIKE_SKIP_SELFTEST=1 SIMCTL_CHILD_SPIKE_CROSSFADE=$mode SIMCTL_CHILD_SPIKE_GUARD=$guard \
-              xcrun simctl launch --console-pty --terminate-running-process "$SIM" app.encore.ios.spike > $log 2>&1 &)
-            sleep 45
-            xcrun simctl terminate "$SIM" app.encore.ios.spike || true
-            echo "::group::$mode guard=$guard"; cut -c1-160 $log; echo "::endgroup::"
-            echo "RESULT $mode guard=$guard last: $(grep -a SPIKE_POS $log | tail -1)"
-          done; done
   app:
     runs-on: macos-26
     timeout-minutes: 120
