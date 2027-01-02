@@ -106,7 +106,8 @@ is up. Android's Picture in Picture shows the activity itself, so no extra path 
   cipher itself works (QuickJS signs and n-transforms), but the clients that need it also need a
   PoToken, so none of them can be forced to serve a stream here.
 - FFmpeg here has every filter: the full EQ flavor and reverb work (`audioCapabilities()`), where
-  iOS runs the portable EQ. No Rubber Band in either build, so no pitch shift.
+  iOS runs the portable EQ. No Rubber Band in either build: speed and pitch run on mpv's own
+  `scaletempo2`.
 - No Japanese lyrics romanization (the 45 MB dictionary), as on iOS.
 
 ## libmpv

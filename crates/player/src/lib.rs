@@ -277,7 +277,8 @@ struct Decks {
     /// dropped it, leaving only mpv's built-in `rubberband` filter.
     lavfi_rubberband: OnceLock<bool>,
     /// stream: ios-eq. mpv's own `rubberband` filter (librubberband in libmpv), probed once.
-    /// Neither MPVKit variant has it; then speed alone falls back to mpv's `scaletempo2`.
+    /// Neither MPVKit variant has it, nor mpv-android's build; then speed and pitch fall back to
+    /// mpv's `scaletempo2` ([`Decks::set_tempo`]).
     mpv_rubberband: OnceLock<bool>,
     /// stream: ios-eq. Which filters the Encore stage is built from (see [`dsp::Flavor`]):
     /// the process-wide probe ([`ffmpeg_flavor`]) unless a test or embedder forced one.
@@ -1128,10 +1129,10 @@ impl Player {
         self.decks.flavor.set(flavor).is_ok() || self.decks.flavor() == flavor
     }
 
-    /// stream: ios-eq. Whether pitch shift works here (Rubber Band, in FFmpeg or in mpv). The UI
-    /// hides the control when it doesn't (iOS: MPVKit has neither; speed still works).
+    /// stream: ios-eq. Whether pitch shift works here: Rubber Band, in FFmpeg or in mpv, else
+    /// mpv's `pitch` property (iOS and Android, whose builds have no Rubber Band).
     pub fn can_shift_pitch(&self) -> bool {
-        self.decks.lavfi_rubberband() || self.decks.mpv_rubberband()
+        self.decks.lavfi_rubberband() || self.decks.mpv_rubberband() || self.decks.has_pitch()
     }
 
     /// stream: ios-wire. Whether the reverb room can run here. It needs `afir`, `asplit`, `amix` and
@@ -1353,10 +1354,10 @@ fn effects_tail(decks: &Decks, af: &AudioFilters) -> Result<String, Error> {
         String::new()
     } else if in_lavfi {
         stretch_filter(af.speed, af.semitones)
-    } else if af.semitones == 0 && af.speed != 1.0 && !decks.mpv_rubberband() {
-        // stream: ios-eq. No Rubber Band anywhere (MPVKit): speed alone is mpv's own
-        // `scaletempo2`, which mpv inserts itself for `speed` (audio-pitch-correction). Nothing
-        // in the chain, so a speed change is a property write, never a rebuild.
+    } else if stretched && !decks.mpv_rubberband() && (af.semitones == 0 || decks.has_pitch()) {
+        // stream: ios-eq. No Rubber Band anywhere (MPVKit, mpv-android): mpv's own `scaletempo2`,
+        // which mpv inserts itself for `speed` and `pitch` (audio-pitch-correction). Nothing in
+        // the chain, so a change is a property write ([`Decks::set_tempo`]), never a rebuild.
         String::new()
     } else {
         af_chain(None, af.semitones, af.speed)
@@ -1395,6 +1396,31 @@ impl Decks {
             let graph = format!("{}anull", lavfi_stretch(1.0, 1));
             validate_lavfi(&format!("lavfi=graph=%{}%{graph}", graph.len())).is_ok()
         })
+    }
+
+    /// Whether mpv can shift pitch by itself: its `pitch` property, there since mpv 0.39.
+    fn has_pitch(&self) -> bool {
+        #[cfg(test)]
+        if NO_PITCH_PROPERTY.get() {
+            return false;
+        }
+        self.a.get_property::<f64>("pitch").is_ok()
+    }
+
+    /// Put `af`'s tempo on one deck, and its pitch where mpv does the shifting. Without that, every
+    /// pitch was refused on the phones, whose builds have no Rubber Band (spotless-publik#11).
+    fn set_tempo(&self, mpv: &Mpv, af: &AudioFilters) -> Result<(), libmpv2::Error> {
+        mpv.set_property("speed", af.speed)?;
+        let pitch = if af.semitones == 0 || self.lavfi_rubberband() || self.mpv_rubberband() {
+            1.0
+        } else {
+            2f64.powf(f64::from(af.semitones) / 12.0)
+        };
+        // An older mpv has no such property: there the chain carried the shift, or was refused.
+        match mpv.get_property::<f64>("pitch") {
+            Ok(now) if now != pitch => mpv.set_property("pitch", pitch),
+            _ => Ok(()),
+        }
     }
 
     /// stream: wave2. Whether `af`'s chain has its tempo written into a lavfi graph (an audible
@@ -1517,7 +1543,7 @@ fn apply_filters(decks: &Decks, deck: usize, af: &AudioFilters) -> Result<(), Er
     if warm(mpv) {
         if let Some(cur) = applied[deck].clone() {
             if cur == want {
-                mpv.set_property("speed", af.speed)?;
+                decks.set_tempo(mpv, af)?;
                 return Ok(());
             }
             let kept = want.stage.kept_shape_of(&cur.stage);
@@ -1528,7 +1554,7 @@ fn apply_filters(decks: &Decks, deck: usize, af: &AudioFilters) -> Result<(), Er
                 });
                 if sent {
                     applied[deck] = Some(Applied { stage: kept, tail: want.tail });
-                    mpv.set_property("speed", af.speed)?;
+                    decks.set_tempo(mpv, af)?;
                     return Ok(());
                 }
                 // The graph isn't what was recorded. Rebuild it from scratch below.
@@ -1546,7 +1572,7 @@ fn apply_filters(decks: &Decks, deck: usize, af: &AudioFilters) -> Result<(), Er
         }
     })?;
     applied[deck] = Some(want);
-    mpv.set_property("speed", af.speed)?;
+    decks.set_tempo(mpv, af)?;
     Ok(())
 }
 
@@ -1777,6 +1803,8 @@ std::thread_local! {
     /// Test seam: force a missing filter so [`Player::set_pitch`] exercises chain rollback.
     /// Thread-local so parallel playback tests keep their real filters. Absent from the app.
     static NO_RUBBERBAND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The same for an mpv from before its `pitch` property.
+    static NO_PITCH_PROPERTY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Count validation players independently of parallel playback tests.
     static FILTER_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -2027,8 +2055,16 @@ const FADE_STEP: Duration = Duration::from_millis(50);
 /// Properties a fresh deck has to inherit from the one playing. mpv keeps these per instance, so
 /// a preload that skipped them would stream past the user's proxy, without their headers, at 1x,
 /// with no loudness gain and no pitch shift.
-const INHERITED: [&str; 7] =
-    ["user-agent", "http-header-fields", "http-proxy", "speed", "af", "audio-device", "keep-open"];
+const INHERITED: [&str; 8] = [
+    "user-agent",
+    "http-header-fields",
+    "http-proxy",
+    "speed",
+    "pitch",
+    "af",
+    "audio-device",
+    "keep-open",
+];
 
 /// Load `url` on the idle deck, paused and silent, ready for [`start_crossfade`] to bring it up.
 fn preload(decks: &Decks, mpv: &Arc<Mpv>, url: &str, gain_db: Option<f64>) -> Result<(), Error> {
@@ -2480,7 +2516,7 @@ mod tests {
     /// device is opened. Exercise changes and rollback on the same player instance.
     #[test]
     fn mpv_keeps_the_gain_through_pitch_changes_and_failures() {
-        use super::{Error, Player, NO_RUBBERBAND};
+        use super::{Error, Player, NO_PITCH_PROPERTY, NO_RUBBERBAND};
 
         let dir = std::env::temp_dir().join("limusic-af-test");
         std::fs::create_dir_all(&dir).unwrap();
@@ -2584,7 +2620,9 @@ mod tests {
         // case where loudness normalization could silently disappear.
         let before = af();
         NO_RUBBERBAND.set(true);
+        NO_PITCH_PROPERTY.set(true);
         let err = p.set_pitch(3).unwrap_err();
+        NO_PITCH_PROPERTY.set(false);
         NO_RUBBERBAND.set(false);
         // The user is told, in words. mpv's own answer is `Raw(-9)`, which says nothing.
         assert!(matches!(err, Error::NoPitchFilter), "rejection must surface: {err}");
@@ -2603,7 +2641,6 @@ mod tests {
         // scaletempo2: nothing joins the chain and the tempo still changes.
         let before = af();
         NO_RUBBERBAND.set(true);
-        assert!(!p.can_shift_pitch());
         p.set_speed(0.8).unwrap();
         let slowed = af();
         let speed = p.mpv().get_property::<f64>("speed").unwrap();
@@ -2627,7 +2664,9 @@ mod tests {
         );
         let before = af();
         NO_RUBBERBAND.set(true);
+        NO_PITCH_PROPERTY.set(true);
         let rejected = p.set_playback_params(1.2, 4, reverb(5));
+        NO_PITCH_PROPERTY.set(false);
         NO_RUBBERBAND.set(false);
         assert!(rejected.is_err());
         assert_eq!(p.playback_params(), (0.8, -3, reverb(3)));

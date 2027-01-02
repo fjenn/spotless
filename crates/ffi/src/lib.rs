@@ -124,7 +124,7 @@ impl From<&SongItem> for Song {
 }
 
 /// What this build's audio engine can do, so the UI hides what it can't (stream ios-eq: MPVKit's
-/// FFmpeg has no Rubber Band and no reverb filters; speed runs on `scaletempo2`).
+/// FFmpeg has no Rubber Band and no reverb filters; speed and pitch run on `scaletempo2`).
 #[derive(uniffi::Record)]
 pub struct AudioCapabilities {
     pub pitch: bool,

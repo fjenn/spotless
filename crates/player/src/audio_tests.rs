@@ -464,9 +464,11 @@ fn scaletempo2_speed_is_gapless_without_rubberband() {
     pcm(p.mpv(), &out);
     p.mpv().set_property("keep-open", true).unwrap();
     NO_RUBBERBAND.set(true);
-    assert!(!p.can_shift_pitch());
     p.set_speed(1.25).unwrap();
+    NO_PITCH_PROPERTY.set(true);
+    assert!(!p.can_shift_pitch());
     assert!(matches!(p.set_pitch(2), Err(Error::NoPitchFilter)));
+    NO_PITCH_PROPERTY.set(false);
     p.set_eq(rock(), true).unwrap();
     // The seam is per thread and every chain is built on this one: keep it on to the end.
     p.load(a.to_str().unwrap(), &HashMap::new(), None, None, false).unwrap();
@@ -489,4 +491,117 @@ fn scaletempo2_speed_is_gapless_without_rubberband() {
         .map(|at| level(&s, at, 240))
         .fold(f64::INFINITY, f64::min);
     assert!(worst > want_db - 1.0, "dip to {worst} dB (tone at {want_db})");
+}
+
+/// Frequency of a tone, from its rising zero crossings (interpolated), away from both ends.
+fn hertz(s: &[f64]) -> f64 {
+    let s = &s[RATE / 10..s.len() - RATE / 10];
+    let ups: Vec<f64> = (1..s.len())
+        .filter(|&i| s[i - 1] < 0.0 && s[i] >= 0.0)
+        .map(|i| i as f64 - s[i] / (s[i] - s[i - 1]))
+        .collect();
+    (ups.len() - 1) as f64 * RATE as f64 / (ups[ups.len() - 1] - ups[0])
+}
+
+/// No Rubber Band, as on both phones: mpv's own `pitch` shifts, so a song sounds at the pitch that
+/// was picked, for as long as before, at any speed, on both sides of a gapless join.
+#[test]
+fn pitch_shifts_without_rubberband() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a.wav"), dir.path().join("b.wav"));
+    let frames = tone_wav(&a, 1.5) + tone_wav(&b, 1.5);
+    for (speed, semitones) in [(1.0, 12), (1.0, 3), (1.0, -5), (0.85, -3), (1.2, 3), (1.0, 0)] {
+        let p = portable_player(dir.path());
+        let out = dir.path().join("out.pcm");
+        pcm(p.mpv(), &out);
+        p.mpv().set_property("keep-open", true).unwrap();
+        NO_RUBBERBAND.set(true);
+        let set = p.set_playback_params(speed, semitones, Reverb::default());
+        assert!(set.is_ok(), "{semitones} semitones at {speed}x: {}", set.unwrap_err());
+        assert!(p.can_shift_pitch());
+        p.load(a.to_str().unwrap(), &HashMap::new(), None, None, false).unwrap();
+        p.enqueue(b.to_str().unwrap()).unwrap();
+        p.play().unwrap();
+        wait_for("the second track", 10.0, || {
+            p.mpv().get_property::<i64>("playlist-pos").unwrap_or(0) == 1
+        });
+        wait_eof(&p);
+        NO_RUBBERBAND.set(false);
+        let s = samples(&out);
+        let want = frames as f64 / speed;
+        let half = s.len() / 2;
+        let wanted = 997.0 * 2f64.powf(f64::from(semitones) / 12.0);
+        for (track, hz) in [("first", hertz(&s[..half])), ("second", hertz(&s[half..]))] {
+            eprintln!("{speed}x {semitones:+}: {track} {hz:.1} Hz, want {wanted:.1}");
+            assert!((hz / wanted - 1.0).abs() < 0.01, "{track}: {hz:.1} Hz, want {wanted:.1}");
+        }
+        let off = s.len() as f64 - want;
+        eprintln!(
+            "{speed}x {semitones:+}: {} frames, {off:+.0} from the song's own length",
+            s.len()
+        );
+        // Slowed down inside (a higher pitch at 1x), scaletempo2 keeps up to 30 ms of the end.
+        assert!(off.abs() < RATE as f64 * 0.05, "{} frames, want {want}", s.len());
+        // No gap and no dip, the join included: every 5 ms from 20 ms in to 20 ms before the end.
+        let quietest = (960..s.len() - 960 - 240)
+            .step_by(240)
+            .map(|at| level(&s, at, 240))
+            .fold(f64::INFINITY, f64::min);
+        assert!(quietest > TONE_DB - 1.5, "{speed}x {semitones:+}: a dip to {quietest:.1} dB");
+    }
+}
+
+/// The same while a song plays, as the sheet does it: a property write on the running deck, with
+/// the filters left alone, and a crossfade's other deck starts at the pitch too.
+#[test]
+fn a_pitch_change_mid_song_reaches_both_decks() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a.wav"), dir.path().join("b.wav"));
+    tone_wav(&a, 1.0);
+    tone_wav(&b, 1.0);
+    let p = portable_player(dir.path());
+    pcm(p.mpv(), &dir.path().join("out.pcm"));
+    NO_RUBBERBAND.set(true);
+    p.load(a.to_str().unwrap(), &HashMap::new(), Some(-3.0), None, false).unwrap();
+    wait_for("the song to open", 5.0, || warm(p.mpv()));
+    let chain = p.filter_chain();
+    let pitch = |deck: usize| {
+        p.decks.mpv(deck).unwrap().get_property::<f64>("pitch").unwrap().log2() * 12.0
+    };
+    p.set_pitch(4).unwrap();
+    assert!((pitch(0) - 4.0).abs() < 0.001, "{}", pitch(0));
+    assert_eq!(p.filter_chain(), chain, "a pitch change rebuilt the filters");
+    p.set_crossfade(Some(2.0));
+    p.enqueue(b.to_str().unwrap()).unwrap();
+    assert!((pitch(1) - 4.0).abs() < 0.001, "the deck that fades in: {}", pitch(1));
+    p.set_pitch(0).unwrap();
+    assert_eq!((pitch(0), pitch(1)), (0.0, 0.0));
+    NO_RUBBERBAND.set(false);
+}
+
+/// "Slowed + reverb" as Android's sheet sends it: the room runs first, in FFmpeg, then mpv lowers
+/// the song and slows it down.
+#[test]
+fn slowed_and_reverb_without_rubberband() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.wav");
+    let frames = tone_wav(&a, 2.0);
+    let p = Player::new(dir.path().to_str().unwrap()).unwrap();
+    let out = dir.path().join("out.pcm");
+    pcm(p.mpv(), &out);
+    p.mpv().set_property("keep-open", true).unwrap();
+    NO_RUBBERBAND.set(true);
+    let hall = Reverb { enabled: true, preset: 4, wet: 40, decay: 1.8, ..Reverb::default() };
+    let set = p.set_playback_params(0.85, -3, hall);
+    assert!(set.is_ok(), "{}", set.unwrap_err());
+    assert!(p.filter_chain().contains("afir"), "{}", p.filter_chain());
+    p.load(a.to_str().unwrap(), &HashMap::new(), None, None, false).unwrap();
+    p.play().unwrap();
+    wait_eof(&p);
+    NO_RUBBERBAND.set(false);
+    let s = samples(&out);
+    let (hz, wanted) = (hertz(&s), 997.0 * 2f64.powf(-3.0 / 12.0));
+    assert!((hz / wanted - 1.0).abs() < 0.01, "{hz:.1} Hz, want {wanted:.1}");
+    let off = s.len() as f64 - frames as f64 / 0.85;
+    assert!(off.abs() < RATE as f64 * 0.05, "{} frames, {off:+.0}", s.len());
 }
