@@ -449,7 +449,7 @@ fun DailyMixView(id: String, title: String, subtitle: String?, art: String?) {
 
     fun play(start: Int?, shuffle: Boolean = false) {
         if (items.isEmpty()) return
-        val at = start ?: (if (shuffle) items.indices.random() else 0)
+        val at = start ?: (if (shuffle) items.indices.random() else app.opener(items))
         app.player.play(items, at = at, context = context, shuffle = shuffle)
     }
 
@@ -490,7 +490,7 @@ fun DailyMixView(id: String, title: String, subtitle: String?, art: String?) {
                         Icon("dots-three", size = 24.dp)
                     }
                 }, playing = playingThis && !app.player.paused,
-                onShuffle = { play(null, shuffle = true) }, shuffleOn = playingThis && app.player.shuffle, onPlay = ::onPlay)
+                onShuffle = { play(null, shuffle = true) }, shuffleOn = if (playingThis) app.player.shuffle else app.startsShuffled, onPlay = ::onPlay)
         },
     ) {
         if (songs == null) {

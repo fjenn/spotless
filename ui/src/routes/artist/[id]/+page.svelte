@@ -25,6 +25,7 @@
 	import { lib } from '$lib/library.svelte';
 	import { playFrom, playback } from '$lib/player.svelte';
 	import { getCached, putCached } from '$lib/pagecache';
+	import { pageShuffle } from '$lib/smart/smartshuffle.svelte';
 	import { asSong, playItem } from '$lib/browse';
 	import { thumb } from '$lib/thumb';
 	import VideoCard from '$lib/artistpods/VideoCard.svelte';
@@ -219,20 +220,23 @@
 	// ── Play / shuffle ───────────────────────────────────────────────────────────────────────
 	const ctxIds = $derived([id, artist?.topSongsId]);
 	const playing = $derived(isPlayingContext(...ctxIds));
-	const shuffleOn = $derived(isContext(...ctxIds) && !!playback.queue.shuffle);
+	const mode = pageShuffle(() => isContext(...ctxIds));
+	const shuffleOn = $derived(mode.on);
 
 	function play() {
 		if (!artist) return;
-		playOrToggle(ctxIds, () =>
-			actions.playTracks(moreSongs ?? artist!.topSongs, 0, { id, title: name, kind: 'artist' })
-		);
+		playOrToggle(ctxIds, () => {
+			const songs = moreSongs ?? artist!.topSongs;
+			const start = shuffleOn ? Math.floor(Math.random() * songs.length) : 0;
+			return actions.playTracks(songs, start, { id, title: name, kind: 'artist' });
+		});
 	}
 
-	// Shuffle while this artist plays toggles the queue's shuffle; otherwise it starts the whole
+	// Shuffle while this artist plays, or while it is on, toggles shuffle; otherwise it starts the whole
 	// top-songs playlist shuffled (the backend pages the rest in), else the rows on this page.
 	async function shuffle() {
 		if (!artist) return;
-		if (isContext(...ctxIds)) return api.toggleShuffle();
+		if (isContext(...ctxIds) || shuffleOn) return mode.set(!shuffleOn);
 		const pid = artist.topSongsId;
 		const cid = id;
 		if (pid) {

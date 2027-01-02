@@ -396,7 +396,7 @@ struct DailyMixView: View {
             EntityHeader(offset: off, cover: AnyView(ArtImage(url: cover, px: 720, radius: Radius.s)), title: title,
                          owner: "Spotless", ownerArt: nil, ownerBadge: AnyView(SpotlessMark(size: 24)), meta: meta,
                          description: subtitle, actions: AnyView(actionIcons), playing: playingThis && !app.player.paused,
-                         onShuffle: { play(nil, shuffle: true) }, shuffleOn: playingThis && app.player.shuffle, onPlay: onPlay)
+                         onShuffle: { play(nil, shuffle: true) }, shuffleOn: playingThis ? app.player.shuffle : app.startsShuffled, onPlay: onPlay)
         } content: {
             LazyVStack(spacing: 0) {
                 if songs == nil {
@@ -456,7 +456,7 @@ struct DailyMixView: View {
 
     private func play(_ start: Int?, shuffle: Bool = false) {
         guard !items.isEmpty else { return }
-        let at = start ?? (shuffle ? Int.random(in: 0..<items.count) : 0)
+        let at = start ?? (shuffle ? Int.random(in: 0..<items.count) : app.opener(items))
         app.player.play(items, at: at, context: context, shuffle: shuffle)
     }
 

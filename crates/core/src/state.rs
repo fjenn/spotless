@@ -319,7 +319,8 @@ fn identity_snapshot(identity: &AccountIdentity, selected: bool) -> serde_json::
 struct QueueState {
     items: Vec<SongItem>,
     current: usize,
-    /// Pre-shuffle order snapshot. `Some(..)` ⇔ shuffle is ON; restored on shuffle-off.
+    /// Pre-shuffle order snapshot. `Some(..)` ⇔ this queue is shuffled (`AppState::shuffle_on` is
+    /// the button); restored on shuffle-off.
     shuffle_orig: Option<Vec<SongItem>>,
     repeat: RepeatMode,
     /// Radio playlist id for autoplay continuation: `RDAMPL<plId>` when the queue came from a
@@ -465,8 +466,8 @@ impl QueueState {
     ///
     /// Takes `items` and `shuffle_orig` rather than cloning them, so this may only be called from
     /// a caller that replaces both immediately afterwards — which is exactly what a queue
-    /// replacement is. Anything that reads either field (`shuffle_orig.is_some()` for sticky
-    /// shuffle, `upcoming_queued` for the carried manual adds) has to read it before this.
+    /// replacement is. Anything that reads either field (`same_shuffled_context`,
+    /// `upcoming_queued` for the carried manual adds) has to read it before this.
     fn keep_context(&mut self, position: f64) {
         if self.items.is_empty() {
             return;
@@ -1518,7 +1519,6 @@ impl AppState {
         let video_id = seed.video_id.clone();
         crate::firstaudio::start(&video_id); // stream: firstaudio
         let canon_seed = seed.clone(); // ── stream: canonical ──
-        let sticky = self.sticky_shuffle();
 
         // A local file isn't a videoId YouTube has ever heard of: it has no radio, and asking for
         // one offline (where local music earns its keep) is a guaranteed-failing request.
@@ -1533,7 +1533,6 @@ impl AppState {
             // Unplayed manual adds survive a context switch (Spotify semantics): they follow the
             // pick, ahead of autoplay. Both of these read what `keep_context` is about to take.
             let carried = upcoming_queued(&q.items, q.current);
-            let shuffled = q.shuffle_orig.is_some();
             q.keep_context(position);
             install_single(&mut q, seed, carried, from);
             q.epoch += 1;
@@ -1541,9 +1540,8 @@ impl AppState {
             // Hold off the autoplay early trigger `start_current` is about to spawn: this queue is
             // one track long, so it would fetch the very radio being hydrated below (#255).
             q.hydrating = (!no_radio).then_some(gen);
-            // Shuffle carries into the new queue only when it's sticky; otherwise a new context
-            // starts unshuffled. (Autoplay rows are never shuffled into the pick.)
-            q.shuffle_orig = (sticky && shuffled).then(|| q.items.clone());
+            // (Autoplay rows are never shuffled into the pick.)
+            q.shuffle_orig = self.shuffle_for_new_queue(false).then(|| q.items.clone());
         }
 
         if !self.start_current(gen).await {
@@ -1632,18 +1630,17 @@ impl AppState {
         }
         // A mix has no "rest of the playlist" worth walking (see `is_mix`) — drop the token.
         let continuation = continuation.filter(|_| !is_mix(source_id.as_deref()));
-        let sticky = self.sticky_shuffle();
         let position = self.current_position();
         let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let (epoch, same_context) = {
+        let (epoch, shuffled) = {
             let mut q = self.queue.lock().await;
-            // Explicitly requested by a page Shuffle button, or already on and set to stick
-            // across queues (issue #117: off by default, so an album opened while shuffle is on
-            // plays in order). A song picked in the playlist that is already playing shuffled is
-            // still that playlist: shuffle stays on.
+            // Explicitly requested by a page Shuffle button, or still on from before. A song picked
+            // in the playlist that is already playing shuffled is still that playlist: shuffle
+            // stays on there even when it doesn't stick across queues.
             let same_context = same_shuffled_context(&q, source_id.as_deref(), source_name.as_deref());
-            let keep_shuffled = shuffle || same_context || (sticky && q.shuffle_orig.is_some());
-            // ── stream: podcast-upnext ── an episode's queue is in listening order, never shuffled.
+            let keep_shuffled = self.shuffle_for_new_queue(shuffle || same_context);
+            // ── stream: podcast-upnext ── an episode's queue is in listening order, never shuffled
+            // (shuffle itself stays on, for the next playlist).
             let keep_shuffled = keep_shuffled
                 && !start.and_then(|i| items.get(i)).is_some_and(crate::podcasts::is_episode_item);
             let start = match start {
@@ -1669,7 +1666,7 @@ impl AppState {
             q.hydrating = None; // a `play_song` radio still in flight is for a queue that's gone
             let whole = self.shuffle_whole_queue();
             arrange_new_context(&mut q, keep_shuffled, whole, carried);
-            (q.epoch, same_context && keep_shuffled)
+            (q.epoch, keep_shuffled)
         };
         // start_current emits now-playing + queue + persists; prime the gapless lookahead after.
         if self.start_current(gen).await {
@@ -1679,8 +1676,8 @@ impl AppState {
             let me = self.clone();
             tokio::spawn(async move { me.fill_playlist(epoch, gen, token, Fill::Playing).await });
         }
-        // The same playlist again under Smart Shuffle: the new queue has no suggestions in it yet.
-        if same_context {
+        // Its playlist again under Smart Shuffle: the new queue has no suggestions in it yet.
+        if shuffled {
             crate::smart::smartshuffle::refill(self);
         }
     }
@@ -1854,7 +1851,7 @@ impl AppState {
     /// everything after them becomes the radio. Manual "add to queue" items are carried rather
     /// than destroyed (same rule as a context switch in `play_tracks`) — Metrolist silently drops
     /// them, which on a desktop app is just losing the user's work.
-    async fn splice_radio(
+    pub(crate) async fn splice_radio(
         self: &std::sync::Arc<Self>,
         items: Vec<SongItem>,
         seed: String,
@@ -1862,9 +1859,8 @@ impl AppState {
     ) {
         {
             let mut q = self.queue.lock().await;
-            if !self.sticky_shuffle() {
-                q.shuffle_orig = None; // a radio is a new context, so a non-sticky shuffle ends here
-            }
+            // A radio is a new context, so a shuffle that doesn't stick ends here.
+            q.shuffle_orig = self.shuffle_for_new_queue(false).then(Vec::new);
             splice_radio_into(&mut q, items, seed, title);
             // Whatever mpv had primed as the gapless next belongs to the old queue.
             if q.lookahead_loaded.take().is_some() {
@@ -3417,7 +3413,17 @@ impl AppState {
             }
         };
         let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let (video_id, position) = self.queue.lock().await.restore_context(prev);
+        let (video_id, position) = {
+            let mut q = self.queue.lock().await;
+            let kept = q.restore_context(prev);
+            // Shuffle as it is now, not as it was when that queue was left.
+            if self.sticky_shuffle() {
+                set_queue_shuffle(&mut q, self.shuffle_on(), self.shuffle_whole_queue());
+            } else {
+                self.set_shuffle_on(q.shuffle_orig.is_some());
+            }
+            kept
+        };
         // `start_current` consumes this, and only for this exact track.
         if position > 1.0 {
             *self.pending_seek.lock().unwrap() = Some((video_id, position));
@@ -3446,7 +3452,7 @@ impl AppState {
         let payload = if unchanged {
             serde_json::json!({
                 "currentIndex": q.current,
-                "shuffle": q.shuffle_orig.is_some(),
+                "shuffle": self.shuffle_on(),
                 "repeat": q.repeat,
                 "sourceName": &q.source_name,
                 "sourceId": &q.source_id,
@@ -3460,7 +3466,7 @@ impl AppState {
             serde_json::json!({
                 "items": &q.items,
                 "currentIndex": q.current,
-                "shuffle": q.shuffle_orig.is_some(),
+                "shuffle": self.shuffle_on(),
                 "repeat": q.repeat,
                 "sourceName": &q.source_name,
                 "sourceId": &q.source_id,
@@ -3524,7 +3530,7 @@ impl AppState {
         serde_json::json!({
             "items": &q.items,
             "currentIndex": q.current,
-            "shuffle": q.shuffle_orig.is_some(),
+            "shuffle": self.shuffle_on(),
             "repeat": q.repeat,
             "sourceName": &q.source_name,
             "sourceId": &q.source_id,
@@ -3614,7 +3620,7 @@ impl AppState {
 
     // ── stream: smart2 ── Smart Shuffle: recommended rows in the upcoming playlist part.
     pub async fn shuffle_is_on(&self) -> bool {
-        self.queue.lock().await.shuffle_orig.is_some()
+        self.shuffle_on()
     }
 
     /// Upcoming rows of the playlist itself (not queued by hand, not autoplay).
@@ -3785,10 +3791,30 @@ impl AppState {
         self.db.get_setting("enable_history").map(|v| v != "false").unwrap_or(true)
     }
 
-    /// Shuffle sticky across queues? Default off: turning shuffle on applies to the queue that's
-    /// playing, and opening an album/playlist afterwards plays it in order (issue #117).
+    /// Shuffle sticky across queues? Default on: shuffle stays on until it is turned off. Off,
+    /// turning shuffle on applies to the queue that's playing, and opening an album/playlist
+    /// afterwards plays it in order (issue #117).
     fn sticky_shuffle(&self) -> bool {
-        self.db.get_setting("sticky_shuffle").as_deref() == Some("true")
+        self.db.get_setting("sticky_shuffle").as_deref() != Some("false")
+    }
+
+    /// Is shuffle on? What the buttons show. Kept apart from the queue (`shuffle_orig` says whether
+    /// *that* is shuffled), so it outlives an episode's queue, an empty one and a restart.
+    fn shuffle_on(&self) -> bool {
+        self.db.get_setting("shuffle_on").as_deref() == Some("true")
+    }
+
+    fn set_shuffle_on(&self, on: bool) {
+        if on != self.shuffle_on() {
+            self.db.set_setting("shuffle_on", if on { "true" } else { "false" });
+        }
+    }
+
+    /// Is the queue that starts now shuffled? `asked`: it was started with shuffle.
+    fn shuffle_for_new_queue(&self, asked: bool) -> bool {
+        let on = asked || (self.sticky_shuffle() && self.shuffle_on());
+        self.set_shuffle_on(on);
+        on
     }
 
     /// Shuffle mixes what was added with "Add to queue" into the playlist, instead of keeping it
@@ -3981,7 +4007,7 @@ impl AppState {
         let added = {
             let mut q = self.queue.lock().await;
             let existing: HashSet<String> = q.items.iter().map(|i| i.video_id.clone()).collect();
-            merge_radio(&mut q.items, rows, existing, usize::MAX)
+            append_radio(&mut q, rows, existing, usize::MAX)
         };
         if added > 0 {
             tracing::info!(added, "podcast up next extended the queue");
@@ -4045,7 +4071,7 @@ impl AppState {
             // fill, a guest add or `play_song`'s own hydration can all have appended something
             // while we were on the network, and dropping a stale set on top of it duplicates.
             let existing: HashSet<String> = q.items.iter().map(|i| i.video_id.clone()).collect();
-            let added = merge_radio(&mut q.items, fresh, existing, cap);
+            let added = append_radio(&mut q, fresh, existing, cap);
             // ── stream: canonical ── only the videos that landed are worth a search.
             canon_pending.retain(|p| q.items.iter().any(|i| i.video_id == p.video_id));
             // Not while shuffle is on: `shuffle_orig` is a parallel clone of the list and rebasing
@@ -4196,6 +4222,10 @@ impl AppState {
             q.items = items;
             q.repeat = repeat;
             q.shuffle_orig = shuffle_orig;
+            // Saved by a version without `shuffle_on`: shuffle is what the queue says.
+            if self.db.get_setting("shuffle_on").is_none() {
+                self.set_shuffle_on(q.shuffle_orig.is_some());
+            }
             q.radio_seed = radio_seed;
             q.source_name = source_name;
             q.source_id = source_id;
@@ -4435,26 +4465,18 @@ impl AppState {
         Ok(())
     }
 
-    /// Toggle shuffle on the current queue. ON: snapshot the order, put the playlist's rows above
-    /// the playing one back in the pool ([`pool_earlier`]), then Fisher–Yates the *upcoming*
-    /// items. OFF: restore the snapshot, keeping the playing track, minus anything the
-    /// shuffle already played (see [`unshuffled`]). Guests: host-only hint.
+    /// Toggle shuffle, and the current queue with it ([`set_queue_shuffle`]). With nothing in the
+    /// queue the press still counts, for what plays next. Guests: host-only hint.
     /// ponytail: OFF restores from the snapshot — tracks added while shuffled are dropped from the
     /// restored order (still playing/played fine; snapshot semantics).
     pub async fn toggle_shuffle(self: &std::sync::Arc<Self>) {
         {
             let mut q = self.queue.lock().await;
-            if q.items.is_empty() {
+            if q.items.is_empty() && !self.sticky_shuffle() {
                 return;
             }
-            if q.shuffle_orig.is_some() {
-                unshuffle_queue(&mut q);
-            } else {
-                q.shuffle_orig = Some(q.items.clone());
-                pool_earlier(&mut q);
-                let current = q.current;
-                shuffle_upcoming(&mut q.items, current, self.shuffle_whole_queue());
-            }
+            self.set_shuffle_on(!self.shuffle_on());
+            set_queue_shuffle(&mut q, self.shuffle_on(), self.shuffle_whole_queue());
             // The primed lookahead almost certainly points at the wrong song now — drop it
             // unconditionally (cheap; re-primed below).
             if q.lookahead_loaded.take().is_some() {
@@ -4462,6 +4484,9 @@ impl AppState {
             }
         }
         self.emit_queue().await;
+        if self.queue.lock().await.items.is_empty() {
+            return; // nothing to save over the last session's queue, which may not be back yet
+        }
         self.persist_queue().await;
         let gen = self.generation.load(Ordering::SeqCst);
         self.prime_lookahead(gen).await;
@@ -5190,6 +5215,21 @@ fn merge_radio(
     added
 }
 
+/// [`merge_radio`] onto the queue, and onto the pre-shuffle snapshot: without them in it, turning
+/// shuffle off while an autoplay song plays lost that song and left the queue on another one.
+fn append_radio(
+    q: &mut QueueState,
+    fresh: Vec<SongItem>,
+    existing: HashSet<String>,
+    cap: usize,
+) -> usize {
+    let added = merge_radio(&mut q.items, fresh, existing, cap);
+    if let Some(orig) = q.shuffle_orig.as_mut() {
+        orig.extend_from_slice(&q.items[q.items.len() - added..]);
+    }
+    added
+}
+
 /// What the skip toast blames. "unavailable" is right for a video YouTube would not serve, and
 /// wrong for an upload: the file is still there, the session is what failed. Issue #71.
 ///
@@ -5297,6 +5337,24 @@ fn pool_earlier(q: &mut QueueState) {
     q.items = history;
     q.items.extend(rest);
     q.items.extend(earlier);
+}
+
+/// Shuffle the queue that plays, or put it back in order. ON: snapshot the order, put the playlist's
+/// rows above the playing one back in the pool ([`pool_earlier`]), then Fisher–Yates the *upcoming*
+/// items; an episode's queue stays in listening order. OFF: restore the snapshot, keeping the playing
+/// track, minus anything the shuffle already played (see [`unshuffled`]).
+fn set_queue_shuffle(q: &mut QueueState, on: bool, whole: bool) {
+    if !on {
+        return unshuffle_queue(q);
+    }
+    let episode = q.items.get(q.current).is_none_or(crate::podcasts::is_episode_item);
+    if episode || q.shuffle_orig.is_some() {
+        return;
+    }
+    q.shuffle_orig = Some(q.items.clone());
+    pool_earlier(q);
+    let current = q.current;
+    shuffle_upcoming(&mut q.items, current, whole);
 }
 
 /// Shuffle off: restore the snapshot around the playing track, keep the live manual queue right
@@ -5875,7 +5933,8 @@ pub fn streaming_quality(setting: Option<&str>) -> AudioQuality {
 #[cfg(test)]
 mod tests {
     use super::{
-        adopt_playlist_twins, adopt_twin, append_page, arrange_new_context, backfill_metadata,
+        adopt_playlist_twins, adopt_twin, append_page, append_radio, arrange_new_context,
+        backfill_metadata,
         cache_horizon, next_playable_index, unshuffle_queue,
         drop_duplicates, enqueue_at, format_duration, freshen, get_url, guest_insert_index,
         history_threshold, is_mix, loudness_gain, merge_radio, next_index, parse_duration_ms,
@@ -7389,6 +7448,21 @@ mod tests {
         splice_queued_at(&mut q, vec![song("d", None)], 2, None, true);
         assert_eq!(q.current, 0);
         assert_eq!(ids_of(&q.items), ["now", "d", "p1"]);
+    }
+
+    /// Autoplay behind a song picked with shuffle on: turning shuffle off keeps its rows, and the one
+    /// that plays plays on.
+    #[test]
+    fn autoplay_rows_survive_unshuffle() {
+        let pick = vec![song("pick", None)];
+        let mut q =
+            QueueState { items: pick.clone(), shuffle_orig: Some(pick), ..QueueState::default() };
+        let radio = vec![song("a", None), song("b", None)];
+        assert_eq!(append_radio(&mut q, radio, HashSet::from(["pick".to_owned()]), 50), 2);
+        q.current = 1;
+        unshuffle_queue(&mut q);
+        let ids: Vec<&str> = q.items.iter().map(|i| i.video_id.as_str()).collect();
+        assert_eq!((q.current, ids), (1, vec!["pick", "a", "b"]));
     }
 
     /// Shuffled: a drop joins the un-shuffle snapshot, so turning shuffle off keeps it.

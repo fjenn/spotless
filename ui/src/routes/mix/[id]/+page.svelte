@@ -26,6 +26,7 @@
 	import { markSkips } from '$lib/discover/data';
 	import { playback } from '$lib/player.svelte';
 	import { getCached, putCached } from '$lib/pagecache';
+	import { pageShuffle } from '$lib/smart/smartshuffle.svelte';
 	import QueueIcon from 'phosphor-svelte/lib/QueueIcon';
 	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
 	import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwiseIcon';
@@ -39,7 +40,6 @@
 	let error = $state(false);
 	let tint = $state<Tint>();
 	let sentinel = $state<HTMLElement>();
-	let shuffle = $state(false);
 
 	async function load(mixId: string, fresh = false) {
 		const key = `mix:${mixId}`;
@@ -62,8 +62,9 @@
 
 	const ctx = $derived({ kind: 'daily_mix' as const, id, title, subtitle, thumbnail: image });
 	const playing = $derived(isPlaying(id));
+	const shuffle = pageShuffle(() => false);
 	function play(start: number | null = null, list = songs ?? []) {
-		return playContext(id, ctx, list, { start, shuffle: start === null ? shuffle : false });
+		return playContext(id, ctx, list, { start, shuffle: start === null ? shuffle.on : false });
 	}
 	const onPlay = () => toggle(id, () => play());
 
@@ -100,8 +101,8 @@
 		{playing}
 		{onPlay}
 		playLabel={`Play ${title}`}
-		{shuffle}
-		onShuffle={() => (shuffle = !shuffle)}
+		shuffle={shuffle.on}
+		onShuffle={() => shuffle.set(!shuffle.on)}
 		onMore={more}
 		tint={tint?.rgb}
 		bind:sentinel

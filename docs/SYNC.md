@@ -103,7 +103,7 @@ autoplay, ...), and `sync-changed` carries the entity list.
   `web_remix_version*`.
 - Accounts and secrets: `accounts`, `session_cookie`, `active_account`, `account_json`, `data_sync_id`,
   `selected_identity_json`, `lastfm_config` (a Last.fm session), Podcast Index keys.
-- The live queue and session: `queue_json`, `queue_index`, `queue_position`, `smart_shuffle_state`,
+- The live queue and session: `queue_json`, `queue_index`, `queue_position`, `shuffle_on`, `smart_shuffle_state`,
   `private_session` / `private_session_since` (a private session is per device, like Spotify's).
 - Caches: `stream_url_cache`, `lyrics_cache`, `smart_cache`, `smart_tags`, `smart_mfy`, `smart_releases`,
   `smart_explicit`, `podcast_episodes` (except the `_ep` snapshots above), `podcast_show_meta`,

@@ -106,6 +106,20 @@ async function dblRow(title) {
 	await sleep(600);
 	return queue();
 }
+/** The switch on the settings page: the pages' Shuffle buttons go by it too, so not past it with `inv`. */
+async function keepShuffle(on) {
+	await browser.execute(() => {
+		const a = document.createElement('a');
+		a.href = '/settings';
+		document.body.appendChild(a);
+		a.click();
+		a.remove();
+	});
+	const sw = await $('[role="switch"][aria-label="Keep shuffle on across queues"]');
+	await sw.waitForExist({ timeout: 20_000 });
+	if ((await sw.getAttribute('aria-checked')) !== String(on)) await browser.execute((x) => x.click(), sw);
+	await until(async () => ((await inv('get_settings')).sticky_shuffle !== 'false') === on, { msg: `switch ${on}` });
+}
 /** Nothing shuffled, nothing armed: the state every test starts from. */
 async function reset() {
 	if ((await inv('smart_shuffle_state'))?.on) await inv('smart_shuffle_set', { on: false });
@@ -215,12 +229,28 @@ describe('Shuffle', () => {
 		assert.deepEqual(ahead(q), NAMES.slice(3));
 	});
 
-	it('another playlist opened while one plays shuffled still starts in order (as before)', async () => {
+	it('another playlist opened while one plays shuffled is shuffled too, until shuffle is turned off', async () => {
 		await reset();
 		await dblRow('Song 02');
 		await inv('toggle_shuffle');
 		await go(`/playlist/${other}`);
 		const q = await dblRow('Song 03');
+		assert.equal(q.shuffle, true);
+		same(ahead(q), ['Song 01', 'Song 02', 'Song 04'], 'the other three songs are up next');
+		await inv('toggle_shuffle');
+		await go(`/playlist/${id}`);
+		assert.equal((await dblRow('Song 03')).shuffle, false);
+	});
+
+	it('"Keep shuffle on across queues" off: another playlist starts in order', async () => {
+		await reset();
+		await keepShuffle(false);
+		await go(`/playlist/${id}`);
+		await dblRow('Song 02');
+		await inv('toggle_shuffle');
+		await go(`/playlist/${other}`);
+		const q = await dblRow('Song 03');
+		await keepShuffle(true);
 		assert.equal(q.shuffle, false);
 		assert.deepEqual(ahead(q), NAMES.slice(3, 4));
 	});

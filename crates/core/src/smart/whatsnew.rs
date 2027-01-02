@@ -379,12 +379,14 @@ mod tests {
     #[test]
     fn feed_keeps_to_followed_artists_when_there_are_some() {
         let db = super::super::test_db();
+        // `radar_pick` takes this year's releases, so a written year fails from the next January.
+        let year = chrono::Datelike::year(&chrono::Local::now());
         let scan = vec![
-            ("UCf".to_string(), "Followed".to_string(), true, vec![rel("f1", 2026)]),
-            ("UCt".to_string(), "Top".to_string(), false, vec![rel("t1", 2026)]),
+            ("UCf".to_string(), "Followed".to_string(), true, vec![rel("f1", year)]),
+            ("UCt".to_string(), "Top".to_string(), false, vec![rel("t1", year)]),
         ];
-        record_scan(&db, &scan, &HashSet::new(), 10, 2025);
-        let feed = music_feed(load_releases(&db), 0, 2025);
+        record_scan(&db, &scan, &HashSet::new(), 10, year - 1);
+        let feed = music_feed(load_releases(&db), 0, year - 1);
         assert_eq!(feed.len(), 1);
         assert_eq!(feed[0].release.artist, "Followed");
         // New Release Mix takes both, one per artist first.

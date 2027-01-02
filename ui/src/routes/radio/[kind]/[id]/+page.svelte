@@ -30,8 +30,9 @@
 	import { friendlyError } from '$lib/neterr';
 	import { isCurrent, playContext, toggle } from '$lib/discover/play.svelte';
 	import { lib } from '$lib/library.svelte';
-	import { openPlayer, playback, radioPages } from '$lib/player.svelte';
+	import { openPlayer, playback, prefs, radioPages } from '$lib/player.svelte';
 	import { getCached, putCached } from '$lib/pagecache';
+	import { pageShuffle } from '$lib/smart/smartshuffle.svelte';
 	import QueueIcon from 'phosphor-svelte/lib/QueueIcon';
 	import ArrowBendDownRightIcon from 'phosphor-svelte/lib/ArrowBendDownRightIcon';
 	import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwiseIcon';
@@ -49,7 +50,7 @@
 	let error = $state<string | null>(null);
 	let tint = $state<Tint>();
 	let sentinel = $state<HTMLElement>();
-	let shuffle = $state(false);
+	const shuffle = pageShuffle(() => false);
 
 	const cacheKey = (k: string, i: string) => `radio:${k}:${i}`;
 
@@ -91,7 +92,7 @@
 	async function play(start: number | null = null) {
 		if (!radio || !songs.length) return;
 		const seedPlaying = kind === 'song' && !!radio.seed && playback.now?.videoId === radio.seed.video_id;
-		if (seedPlaying && (start === null || start === 0) && !shuffle) {
+		if (seedPlaying && (start === null || start === 0) && (!shuffle.on || prefs.stickyShuffle)) {
 			radioPages[radio.playlistId] = { title, href };
 			await startRadio('song', id, nameParam);
 			return;
@@ -110,7 +111,7 @@
 					params: kind === 'song' ? undefined : kind
 				},
 				$state.snapshot(songs) as SongItem[],
-				{ start, sourceId: radio.playlistId, shuffle: start === null ? shuffle : false }
+				{ start, sourceId: radio.playlistId, shuffle: start === null ? shuffle.on : false }
 			);
 		} catch (e) {
 			toast.fail(e, "Couldn't start radio");
@@ -222,8 +223,8 @@
 		{playing}
 		{onPlay}
 		playLabel={`Play ${title}`}
-		{shuffle}
-		onShuffle={() => (shuffle = !shuffle)}
+		shuffle={shuffle.on}
+		onShuffle={() => shuffle.set(!shuffle.on)}
 		saved={!!savedId}
 		onSave={radio ? onSave : undefined}
 		saveLabel={savedId ? 'Remove from Your Library' : 'Save to Your Library'}

@@ -584,6 +584,12 @@ final class AppModel {
         Task { if await t.value { showToast(songs.count == 1 ? "Playing next" : "Playing \(songs.count) songs next") } }
     }
 
+    /// Would a list started now play shuffled? Shuffle stays on across queues (the setting, on by
+    /// default), so a page's Shuffle and Play buttons go by this before the page plays.
+    var startsShuffled: Bool { player.shuffle && settings.bool("sticky_shuffle", default: true) }
+    /// The row a page's Play button opens with: the first, or any one when the list starts shuffled.
+    func opener(_ items: [SongItem]) -> Int { startsShuffled ? items.indices.randomElement() ?? 0 : 0 }
+
     func queue(_ songs: [SongItem], from: String? = nil) {
         let t = player.addToQueue(songs, from: from)
         Task { if await t.value { showToast(songs.count == 1 ? "Added to queue" : "Added \(songs.count) songs to queue") } }

@@ -30,6 +30,7 @@
 	import ViewSort from '$lib/collections/ViewSort.svelte';
 	import { albumKind, matchSong, songsMeta } from '$lib/collections/format';
 	import { loadView, saveView } from '$lib/collections/view';
+	import { pageShuffle } from '$lib/smart/smartshuffle.svelte';
 
 	const id = $derived(page.params.id ?? '');
 	const isLocal = $derived(api.isLocalId(id));
@@ -44,7 +45,6 @@
 	let selected = $state(new SvelteSet<number>());
 	let tint = $state<Tint>();
 	let sentinel = $state<HTMLElement>();
-	let pendingShuffle = $state(false);
 	const scroller =
 		typeof document !== 'undefined' ? document.querySelector<HTMLElement>('[data-main-scroll]') : null;
 
@@ -102,7 +102,7 @@
 		untrack(() => {
 			compact = loadView(aid).compact;
 			query = '';
-			pendingShuffle = false;
+			shuffle.disarm();
 			selected.clear();
 			load(aid);
 		});
@@ -148,7 +148,8 @@
 				(!!album.playlistId && actions.playback.queue.sourceId === album.playlistId))
 	);
 	const playing = $derived(isThis && !actions.playback.paused);
-	const shuffleOn = $derived(isThis ? !!actions.playback.queue.shuffle : pendingShuffle);
+	const shuffle = pageShuffle(() => isThis);
+	const shuffleOn = $derived(shuffle.on);
 
 	function play() {
 		if (isThis) return void api.togglePause();
@@ -162,11 +163,6 @@
 	function playFrom(list: SongItem[], start: number) {
 		const more = query.trim() ? undefined : album?.continuation;
 		actions.playTracks(list, start, ctx, shuffleOn || undefined, more);
-	}
-
-	function toggleShuffle() {
-		if (isThis) api.toggleShuffle();
-		else pendingShuffle = !pendingShuffle;
 	}
 
 	const year = (b: BrowseItem) => albumKind(b.subtitle).year || b.subtitle || '';
@@ -218,7 +214,7 @@
 		playLabel={playing ? `Pause ${album.title}` : `Play ${album.title}`}
 		onPlay={play}
 		shuffle={rows.length ? shuffleOn : undefined}
-		onShuffle={toggleShuffle}
+		onShuffle={() => shuffle.set(!shuffle.on)}
 		saved={isLocal ? undefined : actions.isInLibrary(item) || album.inLibrary}
 		onSave={() => actions.toggleInLibrary(item)}
 		download={isLocal || isArtistPage || !rows.length

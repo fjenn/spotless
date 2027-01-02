@@ -8,6 +8,7 @@ import * as api from '$lib/api';
 import { toast } from '$lib/kit/toast';
 import { addToPlaylist, likeSongs, playback } from '$lib/kit/actions';
 import type { SongItem } from '$lib/api';
+import { prefs } from '$lib/player.svelte';
 import { nextMode, smartEligible, type ShuffleMode } from './shufflemode';
 export { nextMode, shuffleLabel, smartEligible, type ShuffleMode } from './shufflemode';
 
@@ -59,6 +60,26 @@ export async function cycleShuffle(shuffleOn: boolean, sourceId: string | null |
 	} finally {
 		smartShuffle.busy = false;
 	}
+}
+
+/** A page's Shuffle button: the app's own shuffle, also before the page plays, as shuffle stays on
+ *  across queues. With that setting off it only arms a page that doesn't play yet. */
+export function pageShuffle(isThis: () => boolean) {
+	let armed = $state(false);
+	const live = $derived(isThis() || prefs.stickyShuffle);
+	const on = $derived(live ? !!playback.queue.shuffle : armed);
+	return {
+		get on() {
+			return on;
+		},
+		set(next: boolean) {
+			if (!live) armed = next;
+			else if (next !== on) void (smartShuffle.on && on ? api.smartShuffleSet(false) : api.toggleShuffle());
+		},
+		disarm() {
+			armed = false;
+		}
+	};
 }
 
 /** "Add to this playlist" on a suggestion: into the playing playlist (a like for Liked Songs);

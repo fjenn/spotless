@@ -342,7 +342,7 @@ struct PlaylistView: View {
                             : (isLiked || page?.owned == true) ? AnyView(Avatar(size: 24, opensMenu: false)) : nil,
                          meta: isMfy ? "Made for \(app.localUser) • " + meta : meta, description: isLiked ? nil : page?.description,
                          actions: AnyView(actionIcons), playing: playingThis && !app.player.paused,
-                         onShuffle: { shufflePlay() }, shuffleOn: playingThis && app.player.shuffle, onPlay: play,
+                         onShuffle: { shufflePlay() }, shuffleOn: playingThis ? app.player.shuffle : app.startsShuffled, onPlay: play,
                          accessory: findOpen ? AnyView(PlaylistFindBar(query: $query, focused: $findFocused) { findFocused = false; sortOpen = true }) : nil)
         } content: {
             LazyVStack(spacing: 0) {
@@ -555,9 +555,9 @@ struct PlaylistView: View {
         // Under a chip the filtered set is its own context: Play starts it rather than pausing.
         if playingThis && smarts.chip == nil { app.player.togglePause(); return }
         let items = smarts.queue(ordered, finding: !query.trimmingCharacters(in: .whitespaces).isEmpty)
-        if !items.isEmpty { app.player.play(items, at: 0, context: context); return }
+        if !items.isEmpty { app.player.play(items, at: app.opener(items), context: context); return }
         // Tapped before the page arrived: load it, then play (never a dead button).
-        Task { if let p = try? await app.core.getPlaylist(id: id), !p.items.isEmpty { page = p; app.player.play(ordered, at: 0, context: context) } }
+        Task { if let p = try? await app.core.getPlaylist(id: id), !p.items.isEmpty { page = p; app.player.play(ordered, at: app.opener(ordered), context: context) } }
     }
     private func shufflePlay() {
         let items = smarts.queue(ordered, finding: !query.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -585,7 +585,7 @@ struct AlbumView: View {
                          title: page?.title ?? " ", owner: page?.artist, ownerArt: page?.artistThumbnail,
                          meta: (page?.subtitle ?? " ").replacingOccurrences(of: " • ", with: " • "),
                          actions: AnyView(actionIcons), playing: playingThis && !app.player.paused,
-                         onShuffle: shufflePlay, shuffleOn: playingThis && app.player.shuffle, onPlay: play)
+                         onShuffle: shufflePlay, shuffleOn: playingThis ? app.player.shuffle : app.startsShuffled, onPlay: play)
         } content: {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(items.enumerated()), id: \.offset) { i, s in
@@ -630,9 +630,9 @@ struct AlbumView: View {
 
     private func play() {
         if playingThis { app.player.togglePause(); return }
-        if let items = page?.items, !items.isEmpty { app.player.play(items, at: 0, context: context); return }
+        if let items = page?.items, !items.isEmpty { app.player.play(items, at: app.opener(items), context: context); return }
         // Tapped before the page arrived: load it, then play (never a dead button).
-        Task { if let p = try? await app.core.getAlbum(id: id), !p.items.isEmpty { page = p; app.player.play(p.items, at: 0, context: context) } }
+        Task { if let p = try? await app.core.getAlbum(id: id), !p.items.isEmpty { page = p; app.player.play(p.items, at: app.opener(p.items), context: context) } }
     }
     private func shufflePlay() {
         guard let items = page?.items, !items.isEmpty else { return }
@@ -790,7 +790,7 @@ struct ArtistView: View {
     }
 
     private func play() {
-        if playingThis { app.player.togglePause() } else if let items = page?.topSongs, !items.isEmpty { app.player.play(items, at: 0, context: context) }
+        if playingThis { app.player.togglePause() } else if let items = page?.topSongs, !items.isEmpty { app.player.play(items, at: app.opener(items), context: context) }
     }
     private func shufflePlay() {
         guard let items = page?.topSongs, !items.isEmpty else { return }

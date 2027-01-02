@@ -167,11 +167,13 @@ fn device_local_settings_never_sync() {
     set(&a, "volume", "12");
     set(&a, "session_cookie", "secret");
     set(&a, "downloads_dir", "/Users/x");
+    set(&a, "shuffle_on", "true");
     set(&a, "locale", "de");
     sync(&a, &b);
     assert_eq!(b.db.get_setting("volume"), None);
     assert_eq!(b.db.get_setting("session_cookie"), None);
     assert_eq!(b.db.get_setting("downloads_dir"), None);
+    assert_eq!(b.db.get_setting("shuffle_on"), None);
     assert_eq!(b.db.get_setting("locale").as_deref(), Some("de"));
 }
 

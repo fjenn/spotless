@@ -172,6 +172,8 @@ private struct PlaybackSettings: View {
         SettingsToggleRow(title: "Autoplay similar content", subtitle: "Enjoy nonstop listening. When your audio ends, we'll play you something similar.",
                           isOn: s.binding("autoplay", default: true))
         SettingsHeader(title: "Shuffle")
+        SettingsToggleRow(title: "Keep shuffle on across queues", subtitle: "Shuffle stays on until you turn it off. With this off, the next album or playlist plays in order.",
+                          isOn: s.binding("sticky_shuffle", default: true))
         SettingsToggleRow(title: "Smart Shuffle suggestions", subtitle: "Shuffle in your own playlists adds recommendations that fit.",
                           isOn: Binding(get: { s.smart.shuffleMode == "smart" }, set: { s.setSmart("shuffle_mode", $0 ? "smart" : "standard") }))
         SettingsToggleRow(title: "Allow explicit content", isOn: Binding(get: { !s.smart.explicitFilter },

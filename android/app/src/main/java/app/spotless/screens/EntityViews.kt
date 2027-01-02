@@ -575,14 +575,15 @@ fun PlaylistView(id: String) {
         // Under a chip the filtered set is its own context: Play starts it rather than pausing.
         if (playingThis && smarts.chip == null) { app.player.togglePause(); return }
         val items = smarts.queue(ordered, finding = query.trim(' ').isNotEmpty())
-        if (items.isNotEmpty()) { app.player.play(items, at = 0, context = context); return }
+        if (items.isNotEmpty()) { app.player.play(items, at = app.opener(items), context = context); return }
         // Tapped before the page arrived: load it, then play (never a dead button).
         app.scope.launch {
             val p = tryOrNull { app.core.getPlaylist(id = id) }
             if (p != null && p.items.isNotEmpty()) {
                 page = p
                 // `ordered`, read again with the new page: the chosen sort applies.
-                app.player.play(orderedOf(p.items), at = 0, context = context)
+                val rows = orderedOf(p.items)
+                app.player.play(rows, at = app.opener(rows), context = context)
             }
         }
     }
@@ -642,7 +643,7 @@ fun PlaylistView(id: String) {
                 ownerBadge = if (isMfy) ({ SpotlessMark(size = 24.dp) }) else if (owned) ({ Avatar(size = 24.dp, opensMenu = false) }) else null,
                 meta = if (isMfy) "Made for ${app.localUser} • $meta" else meta, description = if (isLiked) null else page?.description,
                 actions = actionIcons, playing = playingThis && !app.player.paused,
-                onShuffle = { shufflePlay() }, shuffleOn = playingThis && app.player.shuffle, onPlay = ::play,
+                onShuffle = { shufflePlay() }, shuffleOn = if (playingThis) app.player.shuffle else app.startsShuffled, onPlay = ::play,
                 accessory = if (findOpen) ({ PlaylistFindBar(query = query, onQueryChange = { query = it }, focused = findFocused) { findFocused.value = false; sortOpen = true } }) else null)
         },
     ) {
@@ -742,11 +743,11 @@ fun AlbumView(id: String) {
     fun play() {
         if (playingThis) { app.player.togglePause(); return }
         val items = page?.items
-        if (!items.isNullOrEmpty()) { app.player.play(items, at = 0, context = context); return }
+        if (!items.isNullOrEmpty()) { app.player.play(items, at = app.opener(items), context = context); return }
         // Tapped before the page arrived: load it, then play (never a dead button).
         app.scope.launch {
             val p = tryOrNull { app.core.getAlbum(id = id) }
-            if (p != null && p.items.isNotEmpty()) { page = p; app.player.play(p.items, at = 0, context = context) }
+            if (p != null && p.items.isNotEmpty()) { page = p; app.player.play(p.items, at = app.opener(p.items), context = context) }
         }
     }
     fun shufflePlay() {
@@ -780,7 +781,7 @@ fun AlbumView(id: String) {
                 title = page?.title ?: " ", owner = page?.artist, ownerArt = page?.artistThumbnail,
                 meta = page?.subtitle ?: " ",
                 actions = actionIcons, playing = playingThis && !app.player.paused,
-                onShuffle = ::shufflePlay, shuffleOn = playingThis && app.player.shuffle, onPlay = ::play)
+                onShuffle = ::shufflePlay, shuffleOn = if (playingThis) app.player.shuffle else app.startsShuffled, onPlay = ::play)
         },
     ) {
         itemsIndexed(items) { i, s ->
@@ -824,7 +825,7 @@ fun ArtistView(id: String) {
 
     fun play() {
         val items = page?.topSongs
-        if (playingThis) app.player.togglePause() else if (!items.isNullOrEmpty()) app.player.play(items, at = 0, context = context)
+        if (playingThis) app.player.togglePause() else if (!items.isNullOrEmpty()) app.player.play(items, at = app.opener(items), context = context)
     }
     fun shufflePlay() {
         val items = page?.topSongs

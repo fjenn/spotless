@@ -645,6 +645,12 @@ class AppModel(val core: CoreClient, prefs: UserDefaults? = defaultPrefs(core)) 
         scope.launch { if (t.await()) showToast(if (songs.size == 1) "Playing next" else "Playing ${songs.size} songs next") }
     }
 
+    /// Would a list started now play shuffled? Shuffle stays on across queues (the setting, on by
+    /// default), so a page's Shuffle and Play buttons go by this before the page plays.
+    val startsShuffled: Boolean get() = player.shuffle && settings.bool("sticky_shuffle", default = true)
+    /// The row a page's Play button opens with: the first, or any one when the list starts shuffled.
+    fun opener(items: List<SongItem>): Int = if (startsShuffled) items.indices.randomOrNull() ?: 0 else 0
+
     fun queue(songs: List<SongItem>, from: String? = null) {
         val t = player.addToQueue(songs, from = from)
         scope.launch { if (t.await()) showToast(if (songs.size == 1) "Added to queue" else "Added ${songs.size} songs to queue") }

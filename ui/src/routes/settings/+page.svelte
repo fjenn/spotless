@@ -693,6 +693,18 @@
 					/>
 				{/snippet}
 			</Row>
+			<Row label="Keep shuffle on across queues - Shuffle stays on until you turn it off. With this off, the next album or playlist plays in order.">
+				{#snippet control()}
+					<Switch
+						label="Keep shuffle on across queues"
+						checked={prefs.stickyShuffle}
+						onchange={(v) => {
+							prefs.stickyShuffle = v;
+							write('sticky_shuffle', String(v));
+						}}
+					/>
+				{/snippet}
+			</Row>
 			<Row label="Autoplay - Enjoy nonstop listening. When your audio ends, we'll play you something similar">
 				{#snippet control()}<Switch label="Autoplay" checked={prefs.autoplay} onchange={setAutoplay} />{/snippet}
 			</Row>

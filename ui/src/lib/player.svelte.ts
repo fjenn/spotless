@@ -70,6 +70,9 @@ export const prefs = $state({
 	/** `autoplay`: the queue keeps going with similar songs. Switched from the queue panel as well
 	 *  as Settings, so both read it here. */
 	autoplay: true,
+	/** `sticky_shuffle`: shuffle stays on across queues, so a page's Shuffle button is the app's own
+	 *  shuffle before the page plays too. Off: it is for that page's queue only. */
+	stickyShuffle: true,
 	/** `show_unplayable`: off leaves greyed rows (explicit filter, unavailable, offline) out of
 	 *  track lists instead of only greying them. Same setting as iOS. */
 	showUnplayable: true
@@ -1808,6 +1811,7 @@ export function initApp(mini = false): () => void {
 			prefs.musicVideos = s.music_videos === 'true';
 			prefs.podcastAudioOnly = s.podcast_audio_only === 'true'; // stream: video-pods
 			prefs.autoplay = s.autoplay !== 'false';
+			prefs.stickyShuffle = s.sticky_shuffle !== 'false';
 			prefs.showUnplayable = s.show_unplayable !== 'false';
 			// Half of what the app shows is YouTube's own text, and Rust asks for it in the language
 			// this setting holds (#274). It reads the setting at startup, before the SPA exists to
