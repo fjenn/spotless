@@ -582,7 +582,7 @@ impl Manager {
             }
             Err(fetch::JobError::Stopped) => {
                 if cancel.load(Ordering::SeqCst) && !store::has_track(&self.state.db.conn(), &id) {
-                    let _ = std::fs::remove_file(dir.join("tracks").join(format!("{}.part", fetch::file_stem(&id))));
+                    fetch::drop_part(&dir, &id);
                 } else {
                     store::requeue(&self.state.db.conn(), &id);
                 }
@@ -757,7 +757,7 @@ impl Manager {
                 p.cancel.store(true, Ordering::SeqCst);
             }
             remove_files(&dir, o.file.as_deref(), o.art.as_deref());
-            let _ = std::fs::remove_file(dir.join("tracks").join(format!("{}.part", fetch::file_stem(&o.video_id))));
+            fetch::drop_part(&dir, &o.video_id);
             if let Ok(mut i) = self.index.write() {
                 i.remove(&o.video_id);
             }
